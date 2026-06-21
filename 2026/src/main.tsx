@@ -5,13 +5,94 @@
  */
 
 import './game.css';
+import { render } from 'preact';
 import { createRenderer, renderFrame } from './renderer.ts';
 import { ThirdPersonControls } from './controls.ts';
 import { loadMap } from './map.ts';
 import { BUILTIN_DEF_SPAWN_ID } from './builtins.ts';
 import { loadCharacter } from './character.ts';
 
+interface GameUIRefs {
+    stats: (el: HTMLElement | null) => void;
+    instructions: (el: HTMLElement | null) => void;
+    region: (el: HTMLElement | null) => void;
+    joystickZone: (el: HTMLElement | null) => void;
+    joystickBase: (el: HTMLElement | null) => void;
+    joystickThumb: (el: HTMLElement | null) => void;
+    lookZone: (el: HTMLElement | null) => void;
+    btnJump: (el: HTMLElement | null) => void;
+}
+
+function GameUI({ refs }: { refs: GameUIRefs }) {
+    return (
+        <>
+            <div id="stats" ref={refs.stats}></div>
+            <div id="instructions" ref={refs.instructions}>
+                Click to capture mouse &bull; WASD move &bull; Mouse look &bull; Shift sprint &bull; Space jump &bull;
+                Esc release
+            </div>
+            <div id="region-name" ref={refs.region}></div>
+            <div id="touch-controls">
+                <div id="joystick-zone" ref={refs.joystickZone}>
+                    <div id="joystick-base" ref={refs.joystickBase}>
+                        <div id="joystick-thumb" ref={refs.joystickThumb}></div>
+                    </div>
+                </div>
+                <div id="look-zone" ref={refs.lookZone}></div>
+                <button id="btn-jump" ref={refs.btnJump}>
+                    Jump
+                </button>
+            </div>
+            <div id="landscape-prompt">
+                <span id="landscape-icon">&#8635;</span>
+                <span>Rotate your device to landscape</span>
+            </div>
+        </>
+    );
+}
+
 async function main(): Promise<void> {
+    let joystickZone!: HTMLElement;
+    let joystickBase!: HTMLElement;
+    let joystickThumb!: HTMLElement;
+    let lookZone!: HTMLElement;
+    let btnJump!: HTMLElement;
+    let instructions: HTMLElement | null = null;
+    let regionEl!: HTMLElement;
+    let statsEl!: HTMLElement;
+
+    render(
+        <GameUI
+            refs={{
+                stats: (el) => {
+                    if (el) statsEl = el;
+                },
+                instructions: (el) => {
+                    instructions = el;
+                },
+                region: (el) => {
+                    if (el) regionEl = el;
+                },
+                joystickZone: (el) => {
+                    if (el) joystickZone = el;
+                },
+                joystickBase: (el) => {
+                    if (el) joystickBase = el;
+                },
+                joystickThumb: (el) => {
+                    if (el) joystickThumb = el;
+                },
+                lookZone: (el) => {
+                    if (el) lookZone = el;
+                },
+                btnJump: (el) => {
+                    if (el) btnJump = el;
+                },
+            }}
+        />,
+        document.getElementById('game-ui')!
+    );
+
     const [map, character] = await Promise.all([loadMap(), loadCharacter()]);
     map.terrain.layers ??= [];
     map.terrain.layerWeights ??= [];
@@ -30,11 +111,6 @@ async function main(): Promise<void> {
     );
 
     // --- Touch controls ---
-    const joystickZone = document.getElementById('joystick-zone') as HTMLElement;
-    const joystickBase = document.getElementById('joystick-base') as HTMLElement;
-    const joystickThumb = document.getElementById('joystick-thumb') as HTMLElement;
-    const lookZone = document.getElementById('look-zone') as HTMLElement;
-    const btnJump = document.getElementById('btn-jump') as HTMLElement;
 
     const JOYSTICK_MAX = 44;
     let joystickId = -1;
@@ -153,16 +229,13 @@ async function main(): Promise<void> {
     );
 
     // --- HUD: instructions ---
-    const instructions = document.getElementById('instructions');
     let instructionsHidden = false;
 
     // --- HUD: region name ---
     let currentRegionIdx = -1;
     let regionHideTimeoutId = 0;
-    const regionEl = document.getElementById('region-name')!;
 
     // --- HUD: stats ---
-    const statsEl = document.getElementById('stats') as HTMLElement;
     let smoothFps = 60;
 
     // --- Render loop ---

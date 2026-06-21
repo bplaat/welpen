@@ -13,14 +13,17 @@
 }
 
 body {
-    display: flex;
-    flex-direction: column;
-    height: 100vh;
     overflow: hidden;
     background: #1e1e1e;
     color: #ddd;
     font-family: system-ui, sans-serif;
     font-size: 13px;
+}
+
+#app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
 }
 
 /* Header / toolbar row */
@@ -62,6 +65,16 @@ body {
 }
 .spacer {
     flex: 1;
+}
+
+/* Toolbar groups */
+.toolbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+#toolbar-defs {
+    display: none;
 }
 
 /* Toolbar buttons */
@@ -116,11 +129,15 @@ body {
     display: none;
     align-items: center;
     gap: 6px;
-    color: #aaa;
     font-size: 12px;
+    margin-left: 2px;
 }
 #brush-controls.visible {
     display: flex;
+}
+#brush-controls label {
+    color: #aaa;
+    font-size: 12px;
 }
 #brush-size {
     width: 60px;
@@ -132,11 +149,15 @@ body {
     display: none;
     align-items: center;
     gap: 6px;
-    color: #aaa;
     font-size: 12px;
+    margin-left: 2px;
 }
 #scatter-controls.visible {
     display: flex;
+}
+#scatter-controls label {
+    color: #aaa;
+    font-size: 12px;
 }
 #scatter-intensity {
     width: 60px;
@@ -224,7 +245,8 @@ body {
 .list-item {
     display: flex;
     align-items: center;
-    padding: 5px 10px;
+    height: 28px;
+    padding: 0 10px;
     cursor: pointer;
     border-radius: 0;
     gap: 6px;

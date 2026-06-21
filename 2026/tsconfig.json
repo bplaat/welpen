@@ -1,6 +1,8 @@
 {
     "compilerOptions": {
         "target": "ES2022",
+        "jsx": "react-jsx",
+        "jsxImportSource": "preact",
         "useDefineForClassFields": true,
         "module": "ESNext",
         "lib": ["ES2022", "DOM", "DOM.Iterable"],
