@@ -22,18 +22,21 @@ import type {
 } from './types.ts';
 import {
     World,
-    type Component as ProtoComponent,
-    type ObjectDef as ProtoObjectDef,
     type ObjectInstance as ProtoObjectInstance,
     type TerrainLayer as ProtoTerrainLayer,
     type Region as ProtoRegion,
     type Terrain as ProtoTerrain,
-    type Vec2,
-    type Vec3,
-    type FbxModelComponent as ProtoFbxModelComponent,
 } from '../src-gen/map.ts';
+import {
+    ObjectDefs,
+    type Component as ProtoComponent,
+    type ObjectDef as ProtoObjectDef,
+    type FbxModelComponent as ProtoFbxModelComponent,
+} from '../src-gen/objdefs.ts';
+import { type Vec2, type Vec3 } from '../src-gen/common.ts';
 
 const MAP_FILE = 'data/map/map.bin';
+const OBJECTDEFS_FILE = 'data/map/objdefs.bin';
 
 // ---- UUID helpers ----
 
@@ -379,7 +382,7 @@ function protoToGameMap(world: World): GameMap {
             shadows: world.light?.shadows ?? false,
         },
         terrain: protoToTerrain(world.terrain!),
-        objectDefs: world.objectDefs.map(protoToDef),
+        objectDefs: [], // populated separately from objdefs.bin
         regions: world.regions.map(protoToRegion),
         objects: world.objects.map(protoToInstance),
     };
@@ -399,7 +402,6 @@ function gameMapToProto(map: GameMap): World {
             shadows: map.light.shadows,
         },
         terrain: terrainToProto(map.terrain),
-        objectDefs: map.objectDefs.map(defToProto),
         regions: map.regions.map(regionToProto),
         objects: map.objects.map(instanceToProto),
     };
@@ -413,45 +415,45 @@ function uint8ToBase64(bytes: Uint8Array): string {
     return btoa(binary);
 }
 
+async function writeFileBin(path: string, bytes: Uint8Array): Promise<void> {
+    const res = await fetch('/api/write-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, content: uint8ToBase64(bytes), binary: true }),
+    });
+    if (!res.ok) throw new Error(`Write failed: ${res.status}`);
+}
+
 export async function loadMap(): Promise<GameMap> {
-    const res = await fetch(MAP_FILE);
-    if (!res.ok) throw new Error(`Failed to load map: ${res.status}`);
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    return protoToGameMap(World.decode(bytes));
+    const mapRes = await fetch(MAP_FILE);
+    if (!mapRes.ok) throw new Error(`Failed to load map: ${mapRes.status}`);
+    const world = World.decode(new Uint8Array(await mapRes.arrayBuffer()));
+    const map = protoToGameMap(world);
+
+    // Load objectDefs from separate file; fall back to inlined defs for legacy binaries.
+    const defsRes = await fetch(OBJECTDEFS_FILE);
+    if (defsRes.ok) {
+        map.objectDefs = ObjectDefs.decode(new Uint8Array(await defsRes.arrayBuffer())).objectDefs.map(protoToDef);
+    }
+
+    return map;
 }
 
 export async function saveMap(map: GameMap): Promise<void> {
-    const bytes = World.encode(gameMapToProto(map)).finish();
-    const res = await fetch('/api/write-file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: MAP_FILE, content: uint8ToBase64(bytes), binary: true }),
-    });
-    if (!res.ok) throw new Error(`Save failed: ${res.status}`);
+    await Promise.all([
+        writeFileBin(MAP_FILE, World.encode(gameMapToProto(map)).finish()),
+        writeFileBin(OBJECTDEFS_FILE, ObjectDefs.encode({ objectDefs: map.objectDefs.map(defToProto) }).finish()),
+    ]);
 }
 
 export async function uploadTexture(file: File): Promise<string> {
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
     const destPath = `data/map/textures/${file.name}`;
-    const res = await fetch('/api/write-file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: destPath, content: uint8ToBase64(bytes), binary: true }),
-    });
-    if (!res.ok) throw new Error('Upload failed');
+    await writeFileBin(destPath, new Uint8Array(await file.arrayBuffer()));
     return destPath;
 }
 
 export async function uploadModel(file: File): Promise<string> {
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
     const destPath = `data/map/models/${file.name}`;
-    const res = await fetch('/api/write-file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: destPath, content: uint8ToBase64(bytes), binary: true }),
-    });
-    if (!res.ok) throw new Error('Upload failed');
+    await writeFileBin(destPath, new Uint8Array(await file.arrayBuffer()));
     return destPath;
 }

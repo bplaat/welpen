@@ -21,7 +21,7 @@ function protoPlugin(): Plugin {
                     ' --plugin=protoc-gen-ts_proto=./node_modules/.bin/protoc-gen-ts_proto' +
                     ' --ts_proto_out=./src-gen' +
                     ' --ts_proto_opt=esModuleInterop=true,forceLong=number,useOptionals=messages,env=browser,outputIndex=false' +
-                    ' --proto_path=src src/map.proto',
+                    ' --proto_path=src src/common.proto src/objdefs.proto src/map.proto',
                 { stdio: 'inherit' }
             );
         },

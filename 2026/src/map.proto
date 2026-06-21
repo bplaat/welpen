@@ -6,26 +6,18 @@
 
 syntax = "proto3";
 
+import "common.proto";
+
 message World {
   bytes id = 1;
   string name = 2;
   Sky sky = 3;
   Light light = 4;
   Terrain terrain = 5;
-  repeated ObjectDef object_defs = 6;
+  reserved 6; // was object_defs; now lives in objdefs.bin
+  reserved "object_defs";
   repeated Region regions = 7;
   repeated ObjectInstance objects = 8;
-}
-
-message Vec2 {
-  float x = 1;
-  float y = 2;
-}
-
-message Vec3 {
-  float x = 1;
-  float y = 2;
-  float z = 3;
 }
 
 message Sky {
@@ -66,92 +58,6 @@ message TerrainLayer {
   string texture = 3;
   float repeat_x = 4;
   float repeat_y = 5;
-}
-
-message ObjectDef {
-  bytes id = 1;
-  string name = 2;
-  repeated Component components = 3;
-}
-
-message CubeComponent {
-  Vec3 position = 1;
-  Vec3 rotation = 2;
-  Vec3 scale = 3;
-  string texture = 4;
-  bool transparent = 5;
-  float repeat_x = 6;
-  float repeat_y = 7;
-}
-
-message BillboardComponent {
-  Vec3 position = 1;
-  Vec2 scale = 2;
-  string texture = 3;
-  bool transparent = 4;
-  float repeat_x = 5;
-  float repeat_y = 6;
-}
-
-message PlaneComponent {
-  Vec3 position = 1;
-  Vec3 rotation = 2;
-  Vec2 scale = 3;
-  string texture = 4;
-  bool transparent = 5;
-  float repeat_x = 6;
-  float repeat_y = 7;
-}
-
-message CylinderComponent {
-  Vec3 position = 1;
-  Vec3 rotation = 2;
-  Vec3 scale = 3;
-  string texture = 4;
-  bool transparent = 5;
-  float repeat_x = 6;
-  float repeat_y = 7;
-}
-
-message SphereComponent {
-  Vec3 position = 1;
-  Vec3 rotation = 2;
-  Vec3 scale = 3;
-  string texture = 4;
-  bool transparent = 5;
-  float repeat_x = 6;
-  float repeat_y = 7;
-}
-
-message SpriteComponent {
-  Vec3 position = 1;
-  Vec2 scale = 2;
-  string texture = 3;
-  bool transparent = 4;
-  float repeat_x = 5;
-  float repeat_y = 6;
-}
-
-message FbxModelComponent {
-  Vec3 position = 1;
-  Vec3 rotation = 2;
-  Vec3 scale = 3;
-  string model = 4;
-  string texture = 5;
-  float repeat_x = 6;
-  float repeat_y = 7;
-}
-
-message Component {
-  oneof kind {
-    CubeComponent cube = 1;
-    BillboardComponent billboard = 2;
-    PlaneComponent plane = 3;
-    CylinderComponent cylinder = 4;
-    SphereComponent sphere = 5;
-    SpriteComponent sprite = 6;
-    FbxModelComponent fbx_model = 7;
-  }
 }
 
 message Region {
