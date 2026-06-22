@@ -73,7 +73,7 @@ export interface FbxModelComponent {
     position: [number, number, number];
     rotation: [number, number, number];
     scale: [number, number, number];
-    model: string; // path to .fbx file, e.g. data/map/models/tree.fbx
+    model: string; // path to .fbx file, e.g. data/models/tree.fbx
     texture: string; // optional texture override (empty = use model's own textures)
     repeatX: number;
     repeatY: number;

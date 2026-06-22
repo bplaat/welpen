@@ -329,7 +329,7 @@ function getNDC(e: MouseEvent): THREE.Vector2 {
     const rect = ctx.renderer.domElement.getBoundingClientRect();
     return new THREE.Vector2(
         ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        -((e.clientY - rect.top) / rect.height) * 2 + 1
+        -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
 }
 
@@ -612,7 +612,7 @@ function rebuildDefObjects(def: ObjectDef): void {
     rebuildDefInstanced(
         ctx,
         def,
-        map.objects.filter((o) => o.defId === def.id)
+        map.objects.filter((o) => o.defId === def.id),
     );
     if (prevSel) setObjectSelected(ctx, prevSel, true);
     if (defsSelDefId === def.id) rebuildDefsPreview();
@@ -775,10 +775,7 @@ function MapLeftPanel() {
                     <div class="list-section">Placed Objects ({objects.length})</div>
                     {/* Outer div establishes the full scroll height. Inner div shifts the
                         rendered window to the correct vertical position. */}
-                    <div
-                        ref={listRef}
-                        style={{ position: 'relative', height: objects.length * VIRTUAL_ITEM_H + 'px' }}
-                    >
+                    <div ref={listRef} style={{ position: 'relative', height: objects.length * VIRTUAL_ITEM_H + 'px' }}>
                         <div style={{ position: 'absolute', top: startIdx * VIRTUAL_ITEM_H + 'px', left: 0, right: 0 }}>
                             {objects.slice(startIdx, endIdx).map((inst) => {
                                 const icon = BUILTIN_ICONS[inst.defId] ?? '📦';
@@ -824,7 +821,7 @@ function DefsLeftPanel() {
                 position: [0, 0.5, 0],
                 rotation: [0, 0, 0],
                 scale: [1, 1, 1],
-                texture: 'data/map/textures/placeholder.png',
+                texture: 'data/textures/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -835,7 +832,7 @@ function DefsLeftPanel() {
                 position: [0, 0.5, 0],
                 rotation: [0, 0, 0],
                 scale: [1, 1, 1],
-                texture: 'data/map/textures/placeholder.png',
+                texture: 'data/textures/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -846,7 +843,7 @@ function DefsLeftPanel() {
                 position: [0, 0.5, 0],
                 rotation: [0, 0, 0],
                 scale: [1, 1, 1],
-                texture: 'data/map/textures/placeholder.png',
+                texture: 'data/textures/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -856,7 +853,7 @@ function DefsLeftPanel() {
                 type: 'billboard',
                 position: [0, 0.5, 0],
                 scale: [1, 1],
-                texture: 'data/map/textures/placeholder.png',
+                texture: 'data/textures/placeholder.png',
                 transparent: true,
                 repeatX: 1,
                 repeatY: 1,
@@ -866,7 +863,7 @@ function DefsLeftPanel() {
                 type: 'sprite',
                 position: [0, 0.5, 0],
                 scale: [1, 1],
-                texture: 'data/map/textures/placeholder.png',
+                texture: 'data/textures/placeholder.png',
                 transparent: true,
                 repeatX: 1,
                 repeatY: 1,
@@ -877,7 +874,7 @@ function DefsLeftPanel() {
                 position: [0, 0, 0],
                 rotation: [-Math.PI / 2, 0, 0],
                 scale: [1, 1],
-                texture: 'data/map/textures/placeholder.png',
+                texture: 'data/textures/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -1036,7 +1033,10 @@ function MapSettings() {
                     step="1"
                     defaultValue={map.terrain.width.toFixed(3)}
                     onInput={(e) => {
-                        newW = Math.max(2, Math.min(256, Math.round(parseFloat((e.target as HTMLInputElement).value) || 0)));
+                        newW = Math.max(
+                            2,
+                            Math.min(256, Math.round(parseFloat((e.target as HTMLInputElement).value) || 0)),
+                        );
                     }}
                 />
             </div>
@@ -1047,7 +1047,10 @@ function MapSettings() {
                     step="1"
                     defaultValue={map.terrain.depth.toFixed(3)}
                     onInput={(e) => {
-                        newD = Math.max(2, Math.min(256, Math.round(parseFloat((e.target as HTMLInputElement).value) || 0)));
+                        newD = Math.max(
+                            2,
+                            Math.min(256, Math.round(parseFloat((e.target as HTMLInputElement).value) || 0)),
+                        );
                     }}
                 />
             </div>
@@ -1478,8 +1481,7 @@ function DefsRightPanel() {
     const comp = hasComp ? def.components[defsSelCompIdx]! : null;
 
     const has3Size =
-        comp &&
-        (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx');
+        comp && (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx');
     const has2Size = comp && (comp.type === 'plane' || comp.type === 'billboard' || comp.type === 'sprite');
     const hasRot =
         comp &&
@@ -1546,7 +1548,7 @@ function DefsRightPanel() {
                                               (comp as BillboardComponent).scale[1] ?? 1,
                                           ]
                                         : [1, 1];
-                                const tex = comp.type !== 'fbx' ? comp.texture : 'data/map/textures/placeholder.png';
+                                const tex = comp.type !== 'fbx' ? comp.texture : 'data/textures/placeholder.png';
                                 const transp = comp.type !== 'fbx' ? comp.transparent : false;
                                 const repX = comp.repeatX;
                                 const repY = comp.repeatY;
@@ -1647,7 +1649,9 @@ function DefsRightPanel() {
                     {has3Size && (
                         <Vec3Field
                             label="Scale"
-                            vals={(comp as CubeComponent | CylinderComponent | SphereComponent | FbxModelComponent).scale}
+                            vals={
+                                (comp as CubeComponent | CylinderComponent | SphereComponent | FbxModelComponent).scale
+                            }
                             onChange={(i, v) => {
                                 const minSc = comp.type === 'fbx' ? 0.0001 : 0.01;
                                 (comp as CubeComponent).scale[i] = Math.max(minSc, v);
@@ -1689,7 +1693,7 @@ function DefsRightPanel() {
                                     mesh.rotation.set(
                                         (comp as CubeComponent).rotation[0],
                                         (comp as CubeComponent).rotation[1],
-                                        (comp as CubeComponent).rotation[2]
+                                        (comp as CubeComponent).rotation[2],
                                     );
                             }}
                             attr={['comp-rot-x', 'comp-rot-y', 'comp-rot-z']}
@@ -1786,18 +1790,38 @@ function EditorShell() {
     return (
         <>
             <div id="header">
-                <button id="tab-world" class="tab-btn active">World Editor</button>
-                <button id="tab-defs" class="tab-btn">Object Defs</button>
+                <button id="tab-world" class="tab-btn active">
+                    World Editor
+                </button>
+                <button id="tab-defs" class="tab-btn">
+                    Object Defs
+                </button>
                 <div class="sep" />
                 <div id="toolbar-world" class="toolbar">
-                    <button id="btn-select" class="tb-btn active" title="Select">Select</button>
-                    <button id="btn-place" class="tb-btn" title="Place">Place</button>
-                    <button id="btn-raise" class="tb-btn" title="Raise terrain">Raise</button>
-                    <button id="btn-lower" class="tb-btn" title="Lower terrain">Lower</button>
-                    <button id="btn-level" class="tb-btn" title="Level terrain">Level</button>
-                    <button id="btn-paint" class="tb-btn" title="Paint terrain">Paint</button>
-                    <button id="btn-scatter" class="tb-btn" title="Scatter objects">Scatter</button>
-                    <button id="btn-erase" class="tb-btn" title="Erase objects">Erase</button>
+                    <button id="btn-select" class="tb-btn active" title="Select">
+                        Select
+                    </button>
+                    <button id="btn-place" class="tb-btn" title="Place">
+                        Place
+                    </button>
+                    <button id="btn-raise" class="tb-btn" title="Raise terrain">
+                        Raise
+                    </button>
+                    <button id="btn-lower" class="tb-btn" title="Lower terrain">
+                        Lower
+                    </button>
+                    <button id="btn-level" class="tb-btn" title="Level terrain">
+                        Level
+                    </button>
+                    <button id="btn-paint" class="tb-btn" title="Paint terrain">
+                        Paint
+                    </button>
+                    <button id="btn-scatter" class="tb-btn" title="Scatter objects">
+                        Scatter
+                    </button>
+                    <button id="btn-erase" class="tb-btn" title="Erase objects">
+                        Erase
+                    </button>
                     <div id="brush-controls">
                         <label>Brush</label>
                         <input type="range" id="brush-size" min="1" max="128" value="4" />
@@ -1809,30 +1833,64 @@ function EditorShell() {
                         <span id="scatter-intensity-label">5</span>
                     </div>
                     <div class="sep" />
-                    <button id="btn-translate" class="tb-btn active" title="Move">&#8651; Pos</button>
-                    <button id="btn-rotate" class="tb-btn" title="Rotate">&#8635; Rot</button>
-                    <button id="btn-scale" class="tb-btn" title="Scale">&#8862; Scale</button>
+                    <button id="btn-translate" class="tb-btn active" title="Move">
+                        &#8651; Pos
+                    </button>
+                    <button id="btn-rotate" class="tb-btn" title="Rotate">
+                        &#8635; Rot
+                    </button>
+                    <button id="btn-scale" class="tb-btn" title="Scale">
+                        &#8862; Scale
+                    </button>
                 </div>
                 <div id="toolbar-defs" class="toolbar" style="display:none">
-                    <button id="btn-add-def" class="tb-btn">+ Add Def</button>
-                    <button id="btn-del-def" class="tb-btn danger">&#8722; Del Def</button>
+                    <button id="btn-add-def" class="tb-btn">
+                        + Add Def
+                    </button>
+                    <button id="btn-del-def" class="tb-btn danger">
+                        &#8722; Del Def
+                    </button>
                     <div class="sep" />
-                    <button id="btn-add-cube" class="tb-btn">+ Cube</button>
-                    <button id="btn-add-cylinder" class="tb-btn">+ Cylinder</button>
-                    <button id="btn-add-sphere" class="tb-btn">+ Sphere</button>
-                    <button id="btn-add-billboard" class="tb-btn">+ Billboard</button>
-                    <button id="btn-add-sprite" class="tb-btn">+ Sprite</button>
-                    <button id="btn-add-plane" class="tb-btn">+ Plane</button>
-                    <button id="btn-add-fbx" class="tb-btn">+ FBX</button>
-                    <button id="btn-del-comp" class="tb-btn danger">&#8722; Del Comp</button>
+                    <button id="btn-add-cube" class="tb-btn">
+                        + Cube
+                    </button>
+                    <button id="btn-add-cylinder" class="tb-btn">
+                        + Cylinder
+                    </button>
+                    <button id="btn-add-sphere" class="tb-btn">
+                        + Sphere
+                    </button>
+                    <button id="btn-add-billboard" class="tb-btn">
+                        + Billboard
+                    </button>
+                    <button id="btn-add-sprite" class="tb-btn">
+                        + Sprite
+                    </button>
+                    <button id="btn-add-plane" class="tb-btn">
+                        + Plane
+                    </button>
+                    <button id="btn-add-fbx" class="tb-btn">
+                        + FBX
+                    </button>
+                    <button id="btn-del-comp" class="tb-btn danger">
+                        &#8722; Del Comp
+                    </button>
                     <div class="sep" />
-                    <button id="btn-defs-translate" class="tb-btn active" title="Move">&#8651; Pos</button>
-                    <button id="btn-defs-rotate" class="tb-btn" title="Rotate">&#8635; Rot</button>
-                    <button id="btn-defs-scale" class="tb-btn" title="Scale">&#8862; Scale</button>
+                    <button id="btn-defs-translate" class="tb-btn active" title="Move">
+                        &#8651; Pos
+                    </button>
+                    <button id="btn-defs-rotate" class="tb-btn" title="Rotate">
+                        &#8635; Rot
+                    </button>
+                    <button id="btn-defs-scale" class="tb-btn" title="Scale">
+                        &#8862; Scale
+                    </button>
                 </div>
                 <div class="spacer" />
                 <span id="stats" />
-                <button id="btn-save" class="tb-btn green">Save</button>
+                <button id="btn-save" class="tb-btn green">
+                    Save
+                </button>
             </div>
             <div id="main">
                 <div id="left-panel">
@@ -1948,7 +2006,7 @@ function LayerDialog({ state }: { state: LayerDialogState }) {
                             texInp = el as HTMLInputElement | null;
                         }}
                         defaultValue={layer?.texture ?? map.terrain.texture}
-                        placeholder="data/map/textures/..."
+                        placeholder="data/textures/..."
                     />
                     <button class="tex-upload-btn" title="Upload PNG or JPG texture" onClick={handleUpload}>
                         &#128194;
@@ -2284,7 +2342,7 @@ function setupToolbarEvents(): void {
             position: [0, 0.5, 0],
             rotation: [0, 0, 0],
             scale: [1, 1, 1],
-            texture: 'data/map/textures/placeholder.png',
+            texture: 'data/textures/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2300,7 +2358,7 @@ function setupToolbarEvents(): void {
             position: [0, 0.5, 0],
             rotation: [0, 0, 0],
             scale: [1, 1, 1],
-            texture: 'data/map/textures/placeholder.png',
+            texture: 'data/textures/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2316,7 +2374,7 @@ function setupToolbarEvents(): void {
             position: [0, 0.5, 0],
             rotation: [0, 0, 0],
             scale: [1, 1, 1],
-            texture: 'data/map/textures/placeholder.png',
+            texture: 'data/textures/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2331,7 +2389,7 @@ function setupToolbarEvents(): void {
             type: 'billboard',
             position: [0, 0.5, 0],
             scale: [1, 1],
-            texture: 'data/map/textures/placeholder.png',
+            texture: 'data/textures/placeholder.png',
             transparent: true,
             repeatX: 1,
             repeatY: 1,
@@ -2346,7 +2404,7 @@ function setupToolbarEvents(): void {
             type: 'sprite',
             position: [0, 0.5, 0],
             scale: [1, 1],
-            texture: 'data/map/textures/placeholder.png',
+            texture: 'data/textures/placeholder.png',
             transparent: true,
             repeatX: 1,
             repeatY: 1,
@@ -2362,7 +2420,7 @@ function setupToolbarEvents(): void {
             position: [0, 0, 0],
             rotation: [-Math.PI / 2, 0, 0],
             scale: [1, 1],
-            texture: 'data/map/textures/placeholder.png',
+            texture: 'data/textures/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2489,7 +2547,7 @@ async function main(): Promise<void> {
                 tx: orbitControls.target.x,
                 ty: orbitControls.target.y,
                 tz: orbitControls.target.z,
-            })
+            }),
         );
     });
 
@@ -2527,7 +2585,7 @@ async function main(): Promise<void> {
 
     const regionSplatScale = new THREE.Vector2(
         1 / ((map.terrain.width - 1) * map.terrain.cellSize),
-        1 / ((map.terrain.depth - 1) * map.terrain.cellSize)
+        1 / ((map.terrain.depth - 1) * map.terrain.cellSize),
     );
     regionOverlayMesh = new THREE.Mesh(
         ctx.terrainMesh.geometry,
@@ -2559,7 +2617,7 @@ async function main(): Promise<void> {
                     gl_FragColor = col;
                 }
             `,
-        })
+        }),
     );
     regionOverlayMesh.visible = false;
     ctx.scene.add(regionOverlayMesh);
@@ -2590,7 +2648,7 @@ async function main(): Promise<void> {
                 gl_FragColor = vec4(1.0, 0.85, 0.0, 0.85);
             }
         `,
-        })
+        }),
     );
     contourMesh.visible = false;
     ctx.scene.add(contourMesh);
@@ -2676,7 +2734,7 @@ async function main(): Promise<void> {
                     delta,
                     map.objects,
                     ctx.objectGroups,
-                    terrainSync
+                    terrainSync,
                 );
             }
             if (isMouseDown && currentTool === 'level' && brushHit) {
@@ -2687,7 +2745,7 @@ async function main(): Promise<void> {
                     delta,
                     map.objects,
                     ctx.objectGroups,
-                    terrainSync
+                    terrainSync,
                 );
             }
             if ((isMouseDown || isRightMouseDown) && currentTool === 'paint' && brushHit) {

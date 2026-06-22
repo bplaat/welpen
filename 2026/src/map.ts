@@ -35,8 +35,8 @@ import {
 } from '../src-gen/objdefs.ts';
 import { type Vec2, type Vec3 } from '../src-gen/common.ts';
 
-const MAP_FILE = 'data/map/map.bin';
-const OBJECTDEFS_FILE = 'data/map/objdefs.bin';
+const MAP_FILE = 'data/map.bin';
+const OBJECTDEFS_FILE = 'data/objdefs.bin';
 
 // ---- UUID helpers ----
 
@@ -447,13 +447,13 @@ export async function saveMap(map: GameMap): Promise<void> {
 }
 
 export async function uploadTexture(file: File): Promise<string> {
-    const destPath = `data/map/textures/${file.name}`;
+    const destPath = `data/textures/${file.name}`;
     await writeFileBin(destPath, new Uint8Array(await file.arrayBuffer()));
     return destPath;
 }
 
 export async function uploadModel(file: File): Promise<string> {
-    const destPath = `data/map/models/${file.name}`;
+    const destPath = `data/models/${file.name}`;
     await writeFileBin(destPath, new Uint8Array(await file.arrayBuffer()));
     return destPath;
 }

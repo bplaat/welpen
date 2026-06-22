@@ -111,13 +111,9 @@ function copyDataPlugin(): Plugin {
     return {
         name: 'copy-data',
         async closeBundle() {
-            const src1 = join(process.cwd(), 'data/characters');
-            const dest1 = join(process.cwd(), 'target/dist/data/characters');
-            await cp(src1, dest1, { recursive: true });
-
-            const src2 = join(process.cwd(), 'data/map');
-            const dest2 = join(process.cwd(), 'target/dist/data/map');
-            await cp(src2, dest2, { recursive: true });
+            const src = join(process.cwd(), 'data');
+            const dest = join(process.cwd(), 'target/dist/data');
+            await cp(src, dest, { recursive: true });
         },
     };
 }
