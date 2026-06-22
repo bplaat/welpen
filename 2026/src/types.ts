@@ -79,6 +79,26 @@ export interface FbxModelComponent {
     repeatY: number;
 }
 
+export interface CollisionBoxComponent {
+    type: 'collision-box';
+    position: [number, number, number];
+    rotation: [number, number, number];
+    size: [number, number, number]; // full extents in local space
+}
+
+export interface CollisionSphereComponent {
+    type: 'collision-sphere';
+    position: [number, number, number];
+    radius: number;
+}
+
+export interface CollisionCapsuleComponent {
+    type: 'collision-capsule';
+    position: [number, number, number];
+    radius: number;
+    height: number; // distance between the two sphere centers
+}
+
 export type Component =
     | CubeComponent
     | BillboardComponent
@@ -86,7 +106,10 @@ export type Component =
     | CylinderComponent
     | SphereComponent
     | SpriteComponent
-    | FbxModelComponent;
+    | FbxModelComponent
+    | CollisionBoxComponent
+    | CollisionSphereComponent
+    | CollisionCapsuleComponent;
 
 export interface ObjectDef {
     id: string; // UUIDv7 string

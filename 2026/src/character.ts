@@ -19,8 +19,8 @@ export interface CharacterController {
 }
 
 const FADE_DURATION = 0.2;
-const CHARACTER_SCALE = 0.001;
-const CHARACTER_Y_OFFSET = -0.1;
+const CHARACTER_SCALE = 0.00095;
+const CHARACTER_Y_OFFSET = -0.15;
 
 // Remove position and scale tracks - prevents Mixamo root motion from fighting our manual
 // positioning. Keeps all rotation formats (quaternion and Euler).

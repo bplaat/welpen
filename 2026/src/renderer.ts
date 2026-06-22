@@ -7,19 +7,16 @@
 import * as THREE from 'three';
 import { fbxLoader } from './fbx.ts';
 import type {
-    BillboardComponent,
+    CollisionBoxComponent,
+    CollisionCapsuleComponent,
+    CollisionSphereComponent,
     Component,
-    CubeComponent,
-    CylinderComponent,
     FbxModelComponent,
     GameMap,
     Light,
     ObjectDef,
     ObjectInstance,
-    PlaneComponent,
     Region,
-    SphereComponent,
-    SpriteComponent,
     Sky,
     Terrain,
 } from './types.ts';
@@ -334,16 +331,10 @@ export function rebuildTerrain(ctx: RendererContext, terrain: Terrain): void {
 
 // --- Object instances ---
 
-function buildComponentMesh(
-    comp:
-        | CubeComponent
-        | BillboardComponent
-        | PlaneComponent
-        | CylinderComponent
-        | SphereComponent
-        | SpriteComponent
-        | FbxModelComponent
-): THREE.Object3D {
+function buildComponentMesh(comp: Component): THREE.Object3D | null {
+    if (comp.type === 'collision-box' || comp.type === 'collision-sphere' || comp.type === 'collision-capsule') {
+        return null;
+    }
     if (comp.type === 'cube') {
         const tex = loadTexture(comp.texture, comp.repeatX, comp.repeatY);
         const geo = new THREE.BoxGeometry(1, 1, 1);
@@ -507,6 +498,33 @@ function buildComponentMesh(
     }
 }
 
+const _collisionMat = new THREE.LineBasicMaterial({ color: 0x00ffff });
+
+export function buildCollisionWireframe(
+    comp: CollisionBoxComponent | CollisionSphereComponent | CollisionCapsuleComponent
+): THREE.Object3D {
+    let geo: THREE.BufferGeometry;
+    if (comp.type === 'collision-box') {
+        // Use unit box so mesh.scale === comp.size and the scale tool persists correctly.
+        geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+    } else if (comp.type === 'collision-sphere') {
+        geo = new THREE.EdgesGeometry(new THREE.SphereGeometry(1, 12, 8));
+    } else {
+        geo = new THREE.EdgesGeometry(new THREE.CapsuleGeometry(1, comp.height / Math.max(comp.radius, 0.001), 4, 8));
+    }
+    const wf = new THREE.LineSegments(geo, _collisionMat);
+    wf.position.set(comp.position[0], comp.position[1], comp.position[2]);
+    if (comp.type === 'collision-box') {
+        wf.rotation.set(comp.rotation[0], comp.rotation[1], comp.rotation[2]);
+        wf.scale.set(comp.size[0], comp.size[1], comp.size[2]);
+    } else if (comp.type === 'collision-sphere') {
+        wf.scale.setScalar(comp.radius);
+    } else {
+        wf.scale.setScalar(comp.radius);
+    }
+    return wf;
+}
+
 export function isAutoRotatedDef(def: ObjectDef): boolean {
     return def.components.length > 0 && def.components.every((c) => c.type === 'billboard' || c.type === 'sprite');
 }
@@ -532,7 +550,9 @@ const _iUp = new THREE.Vector3(0, 1, 0);
 const _zeroScale = new THREE.Matrix4().makeScale(0, 0, 0);
 const _bbWorldPos = new THREE.Vector3();
 
-function compLocalMatrix(comp: Component): THREE.Matrix4 {
+type VisualComponent = Exclude<Component, CollisionBoxComponent | CollisionSphereComponent | CollisionCapsuleComponent>;
+
+function compLocalMatrix(comp: VisualComponent): THREE.Matrix4 {
     const pos = new THREE.Vector3(comp.position[0], comp.position[1], comp.position[2]);
     let rot: THREE.Quaternion;
     let scl: THREE.Vector3;
@@ -560,7 +580,7 @@ function compLocalMatrix(comp: Component): THREE.Matrix4 {
 }
 
 function buildInstancedMeshForComp(
-    comp: Exclude<Component, FbxModelComponent>,
+    comp: Exclude<VisualComponent, FbxModelComponent>,
     capacity: number,
     defId: string
 ): THREE.InstancedMesh {
@@ -625,8 +645,17 @@ function makeInstanceMatrix(instance: ObjectInstance): THREE.Matrix4 {
     );
 }
 
+function isVisualComp(c: Component): c is Exclude<VisualComponent, FbxModelComponent> {
+    return (
+        c.type !== 'fbx' &&
+        c.type !== 'collision-box' &&
+        c.type !== 'collision-sphere' &&
+        c.type !== 'collision-capsule'
+    );
+}
+
 function createInstancedDef(scene: THREE.Scene, def: ObjectDef, capacity: number): InstancedDefData {
-    const nonFbxComps = def.components.filter((c) => c.type !== 'fbx');
+    const nonFbxComps = def.components.filter(isVisualComp);
     const meshes = nonFbxComps.map((comp) => {
         const m = buildInstancedMeshForComp(comp, capacity, def.id);
         scene.add(m);
@@ -646,7 +675,7 @@ function createInstancedDef(scene: THREE.Scene, def: ObjectDef, capacity: number
 
 function growInstancedDef(scene: THREE.Scene, data: InstancedDefData, def: ObjectDef): void {
     const newCap = data.capacity * 2 + 16;
-    const nonFbxComps = def.components.filter((c) => c.type !== 'fbx');
+    const nonFbxComps = def.components.filter(isVisualComp);
     for (let ci = 0; ci < data.meshes.length; ci++) {
         const old = data.meshes[ci]!;
         const n = buildInstancedMeshForComp(nonFbxComps[ci]!, newCap, def.id);
@@ -902,6 +931,21 @@ export function rebuildDefInstanced(ctx: RendererContext, def: ObjectDef, instan
     for (const m of data.meshes) m.instanceMatrix.needsUpdate = true;
 }
 
+// For the editor defs preview: builds a group where children[i] === def.components[i]'s object,
+// using collision wireframes for collision types so every component has a transform-controllable entry.
+export function buildPreviewGroup(def: ObjectDef): THREE.Group {
+    const group = new THREE.Group();
+    for (const comp of def.components) {
+        if (comp.type === 'collision-box' || comp.type === 'collision-sphere' || comp.type === 'collision-capsule') {
+            group.add(buildCollisionWireframe(comp));
+        } else {
+            const mesh = buildComponentMesh(comp);
+            group.add(mesh ?? new THREE.Object3D());
+        }
+    }
+    return group;
+}
+
 export function buildObjectGroup(def: ObjectDef, instance: ObjectInstance): THREE.Group {
     const group = new THREE.Group();
     group.name = instance.id;
@@ -912,7 +956,8 @@ export function buildObjectGroup(def: ObjectDef, instance: ObjectInstance): THRE
     }
     group.scale.set(instance.scale?.[0] ?? 1, instance.scale?.[1] ?? 1, instance.scale?.[2] ?? 1);
     for (const comp of def.components) {
-        group.add(buildComponentMesh(comp));
+        const mesh = buildComponentMesh(comp);
+        if (mesh) group.add(mesh);
     }
     return group;
 }
@@ -929,7 +974,8 @@ export function rebuildObjectGroup(group: THREE.Group, def: ObjectDef, instance:
     }
     group.scale.set(instance.scale?.[0] ?? 1, instance.scale?.[1] ?? 1, instance.scale?.[2] ?? 1);
     for (const comp of def.components) {
-        group.add(buildComponentMesh(comp));
+        const mesh = buildComponentMesh(comp);
+        if (mesh) group.add(mesh);
     }
 }
 

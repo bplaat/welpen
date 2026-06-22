@@ -14,6 +14,7 @@ import {
     applySky,
     applyLight,
     buildObjectGroup,
+    buildPreviewGroup,
     rebuildObjectGroup,
     rebuildTerrain,
     getTerrainY,
@@ -41,6 +42,9 @@ import {
 } from '../builtins.ts';
 import type {
     BillboardComponent,
+    CollisionBoxComponent,
+    CollisionCapsuleComponent,
+    CollisionSphereComponent,
     CubeComponent,
     CylinderComponent,
     FbxModelComponent,
@@ -534,6 +538,37 @@ function syncCompFromMesh(mesh: THREE.Object3D): void {
     comp.position[1] = mesh.position.y;
     comp.position[2] = mesh.position.z;
 
+    if (comp.type === 'collision-box') {
+        comp.rotation[0] = mesh.rotation.x;
+        comp.rotation[1] = mesh.rotation.y;
+        comp.rotation[2] = mesh.rotation.z;
+        comp.size[0] = Math.max(0.01, mesh.scale.x);
+        comp.size[1] = Math.max(0.01, mesh.scale.y);
+        comp.size[2] = Math.max(0.01, mesh.scale.z);
+        const setVal = (attr: string, v: number) => {
+            const inp = document.querySelector(`[data-field="${attr}"]`) as HTMLInputElement | null;
+            if (inp && document.activeElement !== inp) inp.value = v.toFixed(3);
+        };
+        setVal('comp-pos-x', comp.position[0]);
+        setVal('comp-pos-y', comp.position[1]);
+        setVal('comp-pos-z', comp.position[2]);
+        setVal('comp-col-sx', comp.size[0]);
+        setVal('comp-col-sy', comp.size[1]);
+        setVal('comp-col-sz', comp.size[2]);
+        return;
+    }
+    if (comp.type === 'collision-sphere' || comp.type === 'collision-capsule') {
+        // Sphere/capsule: only position is controllable via transform gizmo
+        const setVal = (attr: string, v: number) => {
+            const inp = document.querySelector(`[data-field="${attr}"]`) as HTMLInputElement | null;
+            if (inp && document.activeElement !== inp) inp.value = v.toFixed(3);
+        };
+        setVal('comp-pos-x', comp.position[0]);
+        setVal('comp-pos-y', comp.position[1]);
+        setVal('comp-pos-z', comp.position[2]);
+        return;
+    }
+
     const minScale = comp.type === 'fbx' ? 0.0001 : 0.01;
     if (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx') {
         comp.rotation[0] = mesh.rotation.x;
@@ -627,15 +662,8 @@ function rebuildDefsPreview(): void {
     const def = map.objectDefs.find((d) => d.id === defsSelDefId);
     if (!def) return;
 
-    const dummyInstance: ObjectInstance = {
-        id: '__preview__',
-        defId: def.id,
-        position: [0, 0, 0],
-        rotation: [0, 0, 0],
-        scale: [1, 1, 1],
-    };
-
-    const group = buildObjectGroup(def, dummyInstance);
+    const group = buildPreviewGroup(def);
+    group.name = '__preview__';
     defsGroup.add(group);
 
     if (defsSelCompIdx >= 0 && activeTab === 'defs') {
@@ -811,6 +839,9 @@ function DefsLeftPanel() {
         billboard: '🖼',
         sprite: '✦',
         fbx: '📦',
+        'collision-box': '[b]',
+        'collision-sphere': '[s]',
+        'collision-capsule': '[c]',
     };
 
     function addComp(type: string): void {
@@ -890,6 +921,26 @@ function DefsLeftPanel() {
                 repeatX: 1,
                 repeatY: 1,
             });
+        else if (type === 'collision-box')
+            selDef.components.push({
+                type: 'collision-box',
+                position: [0, 0.5, 0],
+                rotation: [0, 0, 0],
+                size: [1, 1, 1],
+            });
+        else if (type === 'collision-sphere')
+            selDef.components.push({
+                type: 'collision-sphere',
+                position: [0, 0.5, 0],
+                radius: 0.5,
+            });
+        else if (type === 'collision-capsule')
+            selDef.components.push({
+                type: 'collision-capsule',
+                position: [0, 0.5, 0],
+                radius: 0.4,
+                height: 1.0,
+            });
         rebuildDefObjects(selDef);
         selectDefsComp(selDef.components.length - 1);
     }
@@ -961,6 +1012,15 @@ function DefsLeftPanel() {
                     </button>
                     <button class="list-add-btn" onClick={() => addComp('fbx')}>
                         + Add FBX Model
+                    </button>
+                    <button class="list-add-btn" onClick={() => addComp('collision-box')}>
+                        + Add Collision Box
+                    </button>
+                    <button class="list-add-btn" onClick={() => addComp('collision-sphere')}>
+                        + Add Collision Sphere
+                    </button>
+                    <button class="list-add-btn" onClick={() => addComp('collision-capsule')}>
+                        + Add Collision Capsule
                     </button>
                 </>
             )}
@@ -1489,7 +1549,13 @@ function DefsRightPanel() {
             comp.type === 'cylinder' ||
             comp.type === 'sphere' ||
             comp.type === 'plane' ||
-            comp.type === 'fbx');
+            comp.type === 'fbx' ||
+            comp.type === 'collision-box');
+    const isCollision =
+        comp &&
+        (comp.type === 'collision-box' ||
+            comp.type === 'collision-sphere' ||
+            comp.type === 'collision-capsule');
 
     return (
         <div key={`${def.id}-${defsSelCompIdx}`}>
@@ -1548,10 +1614,57 @@ function DefsRightPanel() {
                                               (comp as BillboardComponent).scale[1] ?? 1,
                                           ]
                                         : [1, 1];
-                                const tex = comp.type !== 'fbx' ? comp.texture : 'data/textures/placeholder.png';
-                                const transp = comp.type !== 'fbx' ? comp.transparent : false;
-                                const repX = comp.repeatX;
-                                const repY = comp.repeatY;
+                                const isColSrc =
+                                    comp.type === 'collision-box' ||
+                                    comp.type === 'collision-sphere' ||
+                                    comp.type === 'collision-capsule';
+                                const tex = isColSrc
+                                    ? 'data/textures/placeholder.png'
+                                    : comp.type !== 'fbx'
+                                      ? comp.texture
+                                      : 'data/textures/placeholder.png';
+                                const transp = isColSrc ? false : comp.type !== 'fbx' ? comp.transparent : false;
+                                const repX = isColSrc ? 1 : comp.repeatX;
+                                const repY = isColSrc ? 1 : comp.repeatY;
+                                if (
+                                    v === 'collision-box' ||
+                                    v === 'collision-sphere' ||
+                                    v === 'collision-capsule'
+                                ) {
+                                    const colSize: [number, number, number] =
+                                        comp.type === 'collision-box'
+                                            ? (comp as CollisionBoxComponent).size
+                                            : [1, 1, 1];
+                                    const colRadius =
+                                        comp.type === 'collision-sphere' || comp.type === 'collision-capsule'
+                                            ? (comp as CollisionSphereComponent).radius
+                                            : 0.5;
+                                    if (v === 'collision-box')
+                                        def.components[defsSelCompIdx] = {
+                                            type: 'collision-box',
+                                            position: comp.position,
+                                            rotation: rot3,
+                                            size: colSize,
+                                        };
+                                    else if (v === 'collision-sphere')
+                                        def.components[defsSelCompIdx] = {
+                                            type: 'collision-sphere',
+                                            position: comp.position,
+                                            radius: colRadius,
+                                        };
+                                    else
+                                        def.components[defsSelCompIdx] = {
+                                            type: 'collision-capsule',
+                                            position: comp.position,
+                                            radius: colRadius,
+                                            height: comp.type === 'collision-capsule'
+                                                ? (comp as CollisionCapsuleComponent).height
+                                                : 1.0,
+                                        };
+                                    rebuildDefObjects(def);
+                                    selectDefsComp(defsSelCompIdx);
+                                    return;
+                                }
                                 if (v === 'cube')
                                     def.components[defsSelCompIdx] = {
                                         type: 'cube',
@@ -1631,7 +1744,18 @@ function DefsRightPanel() {
                                 selectDefsComp(defsSelCompIdx);
                             }}
                         >
-                            {['cube', 'cylinder', 'sphere', 'billboard', 'sprite', 'plane', 'fbx'].map((t) => (
+                            {[
+                                'cube',
+                                'cylinder',
+                                'sphere',
+                                'billboard',
+                                'sprite',
+                                'plane',
+                                'fbx',
+                                'collision-box',
+                                'collision-sphere',
+                                'collision-capsule',
+                            ].map((t) => (
                                 <option value={t}>{t}</option>
                             ))}
                         </select>
@@ -1684,6 +1808,7 @@ function DefsRightPanel() {
                                         | SphereComponent
                                         | PlaneComponent
                                         | FbxModelComponent
+                                        | CollisionBoxComponent
                                 ).rotation
                             }
                             onChange={(i, v) => {
@@ -1699,7 +1824,55 @@ function DefsRightPanel() {
                             attr={['comp-rot-x', 'comp-rot-y', 'comp-rot-z']}
                         />
                     )}
-                    {comp.type === 'fbx' ? (
+                    {isCollision ? (
+                        <>
+                            {comp.type === 'collision-box' && (
+                                <Vec3Field
+                                    label="Size"
+                                    vals={(comp as CollisionBoxComponent).size}
+                                    onChange={(i, v) => {
+                                        (comp as CollisionBoxComponent).size[i] = Math.max(0.01, v);
+                                        rebuildDefObjects(def);
+                                    }}
+                                    attr={['comp-col-sx', 'comp-col-sy', 'comp-col-sz']}
+                                />
+                            )}
+                            {(comp.type === 'collision-sphere' || comp.type === 'collision-capsule') && (
+                                <div class="field">
+                                    <label>Radius</label>
+                                    <input
+                                        type="number"
+                                        step="0.05"
+                                        defaultValue={(comp as CollisionSphereComponent).radius.toFixed(3)}
+                                        onInput={(e) => {
+                                            (comp as CollisionSphereComponent).radius = Math.max(
+                                                0.01,
+                                                parseFloat((e.target as HTMLInputElement).value) || 0
+                                            );
+                                            rebuildDefObjects(def);
+                                        }}
+                                    />
+                                </div>
+                            )}
+                            {comp.type === 'collision-capsule' && (
+                                <div class="field">
+                                    <label>Height</label>
+                                    <input
+                                        type="number"
+                                        step="0.1"
+                                        defaultValue={(comp as CollisionCapsuleComponent).height.toFixed(3)}
+                                        onInput={(e) => {
+                                            (comp as CollisionCapsuleComponent).height = Math.max(
+                                                0,
+                                                parseFloat((e.target as HTMLInputElement).value) || 0
+                                            );
+                                            rebuildDefObjects(def);
+                                        }}
+                                    />
+                                </div>
+                            )}
+                        </>
+                    ) : comp.type === 'fbx' ? (
                         <>
                             <ModelField
                                 label="Model"
@@ -1743,6 +1916,7 @@ function DefsRightPanel() {
                             </div>
                         </>
                     )}
+                    {!isCollision && (
                     <div class="field">
                         <label>Repeat X</label>
                         <input
@@ -1755,6 +1929,8 @@ function DefsRightPanel() {
                             }}
                         />
                     </div>
+                    )}
+                    {!isCollision && (
                     <div class="field">
                         <label>Repeat Y</label>
                         <input
@@ -1767,6 +1943,7 @@ function DefsRightPanel() {
                             }}
                         />
                     </div>
+                    )}
                     <button
                         class="action-btn danger"
                         onClick={() => {
@@ -2537,18 +2714,22 @@ async function main(): Promise<void> {
     }
 
     orbitControls.update();
+    let saveCamTimer = 0;
     orbitControls.addEventListener('change', () => {
-        localStorage.setItem(
-            editorCamLS,
-            JSON.stringify({
-                cx: ctx.camera.position.x,
-                cy: ctx.camera.position.y,
-                cz: ctx.camera.position.z,
-                tx: orbitControls.target.x,
-                ty: orbitControls.target.y,
-                tz: orbitControls.target.z,
-            }),
-        );
+        clearTimeout(saveCamTimer);
+        saveCamTimer = window.setTimeout(() => {
+            localStorage.setItem(
+                editorCamLS,
+                JSON.stringify({
+                    cx: ctx.camera.position.x,
+                    cy: ctx.camera.position.y,
+                    cz: ctx.camera.position.z,
+                    tx: orbitControls.target.x,
+                    ty: orbitControls.target.y,
+                    tz: orbitControls.target.z,
+                }),
+            );
+        }, 500);
     });
 
     document.addEventListener('keyup', (e) => {

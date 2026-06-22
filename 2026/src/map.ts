@@ -14,6 +14,9 @@ import type {
     SphereComponent,
     SpriteComponent,
     FbxModelComponent,
+    CollisionBoxComponent,
+    CollisionSphereComponent,
+    CollisionCapsuleComponent,
     ObjectDef,
     ObjectInstance,
     TerrainLayer,
@@ -32,6 +35,9 @@ import {
     type Component as ProtoComponent,
     type ObjectDef as ProtoObjectDef,
     type FbxModelComponent as ProtoFbxModelComponent,
+    type CollisionBoxComponent as ProtoCollisionBoxComponent,
+    type CollisionSphereComponent as ProtoCollisionSphereComponent,
+    type CollisionCapsuleComponent as ProtoCollisionCapsuleComponent,
 } from '../src-gen/objdefs.ts';
 import { type Vec2, type Vec3 } from '../src-gen/common.ts';
 
@@ -176,6 +182,29 @@ function protoToComponent(c: ProtoComponent): Component {
             repeatY: c.fbxModel.repeatY || 1,
         } satisfies FbxModelComponent;
     }
+    if (c.collisionBox) {
+        return {
+            type: 'collision-box',
+            position: v3(c.collisionBox.position),
+            rotation: v3(c.collisionBox.rotation),
+            size: v3(c.collisionBox.size),
+        } satisfies CollisionBoxComponent;
+    }
+    if (c.collisionSphere) {
+        return {
+            type: 'collision-sphere',
+            position: v3(c.collisionSphere.position),
+            radius: c.collisionSphere.radius,
+        } satisfies CollisionSphereComponent;
+    }
+    if (c.collisionCapsule) {
+        return {
+            type: 'collision-capsule',
+            position: v3(c.collisionCapsule.position),
+            radius: c.collisionCapsule.radius,
+            height: c.collisionCapsule.height,
+        } satisfies CollisionCapsuleComponent;
+    }
     throw new Error('Unknown component kind in proto message');
 }
 
@@ -256,16 +285,42 @@ function componentToProto(c: Component): ProtoComponent {
             },
         };
     }
+    if (c.type === 'fbx') {
+        return {
+            fbxModel: {
+                position: toV3(c.position),
+                rotation: toV3(c.rotation),
+                scale: toV3(c.scale),
+                model: c.model,
+                texture: c.texture,
+                repeatX: c.repeatX !== 1 ? c.repeatX : 0,
+                repeatY: c.repeatY !== 1 ? c.repeatY : 0,
+            } satisfies ProtoFbxModelComponent,
+        };
+    }
+    if (c.type === 'collision-box') {
+        return {
+            collisionBox: {
+                position: toV3(c.position),
+                rotation: toV3(c.rotation),
+                size: toV3(c.size),
+            } satisfies ProtoCollisionBoxComponent,
+        };
+    }
+    if (c.type === 'collision-sphere') {
+        return {
+            collisionSphere: {
+                position: toV3(c.position),
+                radius: c.radius,
+            } satisfies ProtoCollisionSphereComponent,
+        };
+    }
     return {
-        fbxModel: {
+        collisionCapsule: {
             position: toV3(c.position),
-            rotation: toV3(c.rotation),
-            scale: toV3(c.scale),
-            model: c.model,
-            texture: c.texture,
-            repeatX: c.repeatX !== 1 ? c.repeatX : 0,
-            repeatY: c.repeatY !== 1 ? c.repeatY : 0,
-        } satisfies ProtoFbxModelComponent,
+            radius: c.radius,
+            height: c.height,
+        } satisfies ProtoCollisionCapsuleComponent,
     };
 }
 

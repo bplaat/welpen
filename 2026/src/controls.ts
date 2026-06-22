@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { getTerrainY } from './renderer.ts';
 import type { CharacterController } from './character.ts';
-import type { Terrain } from './types.ts';
+import type { Terrain, ObjectInstance, ObjectDef } from './types.ts';
 
 const WALK_SPEED = 6;
 const RUN_SPEED = 10;
@@ -16,12 +16,17 @@ const TOUCH_LOOK_SENSITIVITY = 0.003;
 const PITCH_MIN = -0.4;
 const PITCH_MAX = 0.8;
 const PLAYER_HEIGHT = 1.1;
+const PLAYER_RADIUS = 0.4;
 const GRAVITY = -22;
 const JUMP_VELOCITY = 9;
 const CAMERA_DISTANCE = 3.5;
 const CAMERA_HEIGHT_OFFSET = 1;
 const TURN_SPEED = 12;
 const LS_KEY = 'wildwest_tps';
+const STEP_UP_MAX = 0.7;
+const SKIN_WIDTH = 0.02;
+const COLLISION_CHECK_RADIUS = 20;
+const MAX_RESOLVE_ITER = 4;
 
 function shortestAngleDelta(from: number, to: number): number {
     return Math.atan2(Math.sin(to - from), Math.cos(to - from));
@@ -32,6 +37,8 @@ export class ThirdPersonControls {
     private domElement: HTMLElement;
     private terrain: Terrain;
     private character: CharacterController;
+    private objects: ObjectInstance[];
+    private objectDefs: Map<string, ObjectDef>;
     private locked = false;
     private keys = new Set<string>();
     private yaw = 0;
@@ -44,6 +51,8 @@ export class ThirdPersonControls {
     private readonly defaultPos: THREE.Vector3;
     private facingYaw = 0;
     private targetFacingYaw = 0;
+    private smoothedY = 0; // visual-only Y that follows playerPos.y smoothly
+    private saveTimer = 0;
 
     // Touch input state
     private touchActive = false;
@@ -56,21 +65,30 @@ export class ThirdPersonControls {
     private readonly _fwd = new THREE.Vector3();
     private readonly _right = new THREE.Vector3();
     private readonly _move = new THREE.Vector3();
+    private readonly _instQuat = new THREE.Quaternion();
+    private readonly _compQuat = new THREE.Quaternion();
+    private readonly _euler = new THREE.Euler();
+    private readonly _localOfs = new THREE.Vector3();
 
     constructor(
         camera: THREE.PerspectiveCamera,
         domElement: HTMLElement,
         terrain: Terrain,
         character: CharacterController,
+        map: { objects: ObjectInstance[]; objectDefs: ObjectDef[] },
         spawnPos?: [number, number, number]
     ) {
         this.camera = camera;
         this.domElement = domElement;
         this.terrain = terrain;
         this.character = character;
+        this.objects = map.objects;
+        this.objectDefs = new Map(map.objectDefs.map((d) => [d.id, d]));
         this.defaultPos = spawnPos ? new THREE.Vector3(spawnPos[0], 0, spawnPos[2]) : new THREE.Vector3(0, 0, 20);
         this.loadFromStorage();
-        this.playerPos.y = getTerrainY(this.terrain, this.playerPos.x, this.playerPos.z) + PLAYER_HEIGHT;
+        const terrainBasedY = getTerrainY(this.terrain, this.playerPos.x, this.playerPos.z) + PLAYER_HEIGHT;
+        if (this.playerPos.y < terrainBasedY) this.playerPos.y = terrainBasedY;
+        this.smoothedY = this.playerPos.y;
         this.facingYaw = this.yaw;
         this.targetFacingYaw = this.yaw;
         this.bindEvents();
@@ -84,8 +102,9 @@ export class ThirdPersonControls {
         try {
             const raw = localStorage.getItem(LS_KEY);
             if (raw) {
-                const s = JSON.parse(raw) as { x: number; z: number; yaw: number; pitch: number };
+                const s = JSON.parse(raw) as { x: number; y?: number; z: number; yaw: number; pitch: number };
                 this.playerPos.x = s.x;
+                if (s.y !== undefined) this.playerPos.y = s.y;
                 this.playerPos.z = s.z;
                 this.yaw = s.yaw;
                 this.pitch = s.pitch;
@@ -103,6 +122,7 @@ export class ThirdPersonControls {
             LS_KEY,
             JSON.stringify({
                 x: this.playerPos.x,
+                y: this.playerPos.y,
                 z: this.playerPos.z,
                 yaw: this.yaw,
                 pitch: this.pitch,
@@ -132,6 +152,7 @@ export class ThirdPersonControls {
         document.addEventListener('keyup', (e: KeyboardEvent) => {
             this.keys.delete(e.code);
         });
+        window.addEventListener('beforeunload', () => this.saveToStorage());
     }
 
     private doJump(): void {
@@ -142,8 +163,8 @@ export class ThirdPersonControls {
     }
 
     private updateCamera(): void {
-        const feetY = this.playerPos.y - PLAYER_HEIGHT;
-        const pivotY = this.playerPos.y + CAMERA_HEIGHT_OFFSET;
+        const feetY = this.smoothedY - PLAYER_HEIGHT;
+        const pivotY = this.smoothedY + CAMERA_HEIGHT_OFFSET;
         const camX = this.playerPos.x + Math.sin(this.yaw) * CAMERA_DISTANCE * Math.cos(this.pitch);
         const camY = pivotY + Math.sin(this.pitch) * CAMERA_DISTANCE;
         const camZ = this.playerPos.z + Math.cos(this.yaw) * CAMERA_DISTANCE * Math.cos(this.pitch);
@@ -250,18 +271,187 @@ export class ThirdPersonControls {
 
         this.facingYaw += shortestAngleDelta(this.facingYaw, this.targetFacingYaw) * Math.min(1, TURN_SPEED * delta);
 
-        const groundY = getTerrainY(this.terrain, this.playerPos.x, this.playerPos.z);
-        const groundLevel = groundY + PLAYER_HEIGHT;
-        if (this.playerPos.y <= groundLevel) {
-            this.playerPos.y = groundLevel;
-            this.verticalVel = 0;
-            this.grounded = true;
-        } else {
-            this.grounded = false;
-        }
+        const terrainY = getTerrainY(this.terrain, this.playerPos.x, this.playerPos.z);
+        this.resolveCollisions(terrainY);
+
+        // Smooth visual Y to avoid camera snaps on step-up and terrain changes
+        const yDiff = this.playerPos.y - this.smoothedY;
+        const smoothK = yDiff > 0 ? 10 : 18;
+        this.smoothedY += yDiff * (1 - Math.exp(-smoothK * delta));
 
         this.character.update(delta);
         this.updateCamera();
-        this.saveToStorage();
+        this.saveTimer += delta;
+        if (this.saveTimer >= 5) {
+            this.saveToStorage();
+            this.saveTimer = 0;
+        }
+    }
+
+    private resolveCollisions(terrainGroundY: number): void {
+        // Gather nearby collision boxes and spheres from object instances
+        type BoxShape = { cx: number; cy: number; cz: number; hx: number; hy: number; hz: number; yaw: number };
+        type SphereShape = { cx: number; cy: number; cz: number; r: number };
+        const boxes: BoxShape[] = [];
+        const spheres: SphereShape[] = [];
+
+        const px = this.playerPos.x;
+        const pz = this.playerPos.z;
+        const r2 = COLLISION_CHECK_RADIUS * COLLISION_CHECK_RADIUS;
+
+        for (const inst of this.objects) {
+            const dx = inst.position[0] - px;
+            const dz = inst.position[2] - pz;
+            if (dx * dx + dz * dz > r2) continue;
+            const def = this.objectDefs.get(inst.defId);
+            if (!def) continue;
+            const sx = inst.scale?.[0] ?? 1;
+            const sy = inst.scale?.[1] ?? 1;
+            const sz = inst.scale?.[2] ?? 1;
+            // Full 3D instance rotation quaternion
+            this._euler.set(inst.rotation?.[0] ?? 0, inst.rotation?.[1] ?? 0, inst.rotation?.[2] ?? 0);
+            this._instQuat.setFromEuler(this._euler);
+            for (const comp of def.components) {
+                // Apply instance scale then full rotation to the component's local position offset
+                this._localOfs.set(comp.position[0] * sx, comp.position[1] * sy, comp.position[2] * sz);
+                this._localOfs.applyQuaternion(this._instQuat);
+                const wx = inst.position[0] + this._localOfs.x;
+                const wy = inst.position[1] + this._localOfs.y;
+                const wz = inst.position[2] + this._localOfs.z;
+
+                if (comp.type === 'collision-box') {
+                    // Combine instance rotation with component's own rotation for box orientation
+                    this._euler.set(comp.rotation[0], comp.rotation[1], comp.rotation[2]);
+                    this._compQuat.setFromEuler(this._euler);
+                    this._compQuat.premultiply(this._instQuat);
+                    // Extract world-space Y yaw from the combined quaternion for the 2D collision test
+                    const compYaw = Math.atan2(
+                        2 * (this._compQuat.w * this._compQuat.y + this._compQuat.x * this._compQuat.z),
+                        1 - 2 * (this._compQuat.y * this._compQuat.y + this._compQuat.z * this._compQuat.z)
+                    );
+                    boxes.push({
+                        cx: wx,
+                        cy: wy,
+                        cz: wz,
+                        hx: (comp.size[0] * sx) / 2,
+                        hy: (comp.size[1] * sy) / 2,
+                        hz: (comp.size[2] * sz) / 2,
+                        yaw: compYaw,
+                    });
+                } else if (comp.type === 'collision-sphere') {
+                    spheres.push({
+                        cx: wx,
+                        cy: wy,
+                        cz: wz,
+                        r: comp.radius * Math.max(sx, sy, sz),
+                    });
+                } else if (comp.type === 'collision-capsule') {
+                    // Top sphere center: offset by height along the instance's up axis
+                    this._localOfs.set(0, comp.height * sy, 0).applyQuaternion(this._instQuat);
+                    const scale = Math.max(sx, sz);
+                    spheres.push({ cx: wx, cy: wy, cz: wz, r: comp.radius * scale });
+                    spheres.push({
+                        cx: wx + this._localOfs.x,
+                        cy: wy + this._localOfs.y,
+                        cz: wz + this._localOfs.z,
+                        r: comp.radius * scale,
+                    });
+                }
+            }
+        }
+
+        let overrideGroundY = terrainGroundY;
+        const feetY = () => this.playerPos.y - PLAYER_HEIGHT;
+        const headY = () => this.playerPos.y;
+
+        for (let iter = 0; iter < MAX_RESOLVE_ITER; iter++) {
+            // Accumulate all XZ pushes before applying so opposing boxes cancel instead of oscillating
+            let pushX = 0;
+            let pushZ = 0;
+
+            for (const box of boxes) {
+                // Rotate player XZ into box local frame using Ry(-yaw) = Ry(yaw)^T
+                // local X world dir = (cosY, 0, -sinY), local Z world dir = (sinY, 0, cosY)
+                const relX = this.playerPos.x - box.cx;
+                const relZ = this.playerPos.z - box.cz;
+                const cosY = Math.cos(box.yaw);
+                const sinY = Math.sin(box.yaw);
+                const localX = cosY * relX - sinY * relZ;
+                const localZ = sinY * relX + cosY * relZ;
+
+                const overlapX = PLAYER_RADIUS + box.hx - Math.abs(localX);
+                const overlapZ = PLAYER_RADIUS + box.hz - Math.abs(localZ);
+                if (overlapX <= 0 || overlapZ <= 0) continue;
+
+                const boxTop = box.cy + box.hy;
+                const boxBottom = box.cy - box.hy;
+
+                // Case A: player feet on or above box top - treat as ground
+                if (feetY() >= boxTop - SKIN_WIDTH) {
+                    overrideGroundY = Math.max(overrideGroundY, boxTop);
+                    continue;
+                }
+
+                // No vertical overlap: player is entirely below this box - skip Y interaction
+                if (headY() <= boxBottom) continue;
+
+                // Player is vertically overlapping the box (feetY < boxTop, headY > boxBottom)
+
+                // Case C: step-up - box top is within step-up range above feet
+                if (boxTop <= feetY() + STEP_UP_MAX && this.verticalVel >= -2) {
+                    this.playerPos.y = boxTop + PLAYER_HEIGHT + SKIN_WIDTH;
+                    if (this.verticalVel < 0) this.verticalVel = 0;
+                    this.grounded = true;
+                    continue;
+                }
+
+                // Case B: head entered box from below (feet below box bottom) - ceiling hit
+                if (feetY() < boxBottom) {
+                    if (this.verticalVel > 0) this.verticalVel = 0;
+                    this.playerPos.y = boxBottom - SKIN_WIDTH;
+                    continue;
+                }
+
+                // Case D: player deeply inside box - accumulate lateral push
+                const signX = localX >= 0 ? 1 : -1;
+                const signZ = localZ >= 0 ? 1 : -1;
+                if (overlapX < overlapZ) {
+                    pushX += cosY * (overlapX * signX);
+                    pushZ += -sinY * (overlapX * signX);
+                } else {
+                    pushX += sinY * (overlapZ * signZ);
+                    pushZ += cosY * (overlapZ * signZ);
+                }
+            }
+
+            for (const sph of spheres) {
+                const dx = this.playerPos.x - sph.cx;
+                const dz = this.playerPos.z - sph.cz;
+                const dist2D = Math.sqrt(dx * dx + dz * dz);
+                const needed = sph.r + PLAYER_RADIUS;
+                if (dist2D >= needed) continue;
+                const dy = this.playerPos.y - sph.cy;
+                if (Math.abs(dy) > sph.r + PLAYER_HEIGHT) continue;
+                if (dist2D > 0.001) {
+                    const norm = 1 / dist2D;
+                    pushX += dx * norm * (needed - dist2D);
+                    pushZ += dz * norm * (needed - dist2D);
+                }
+            }
+
+            if (pushX === 0 && pushZ === 0) break;
+            this.playerPos.x += pushX;
+            this.playerPos.z += pushZ;
+        }
+
+        // Final ground constraint using max of terrain and any box surface we stand on
+        const groundLevel = overrideGroundY + PLAYER_HEIGHT;
+        if (this.playerPos.y <= groundLevel) {
+            this.playerPos.y = groundLevel;
+            if (this.verticalVel < 0) this.verticalVel = 0;
+            this.grounded = true;
+        } else if (this.grounded && this.playerPos.y > groundLevel + SKIN_WIDTH) {
+            this.grounded = false;
+        }
     }
 }

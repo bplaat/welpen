@@ -107,6 +107,7 @@ async function main(): Promise<void> {
         ctx.renderer.domElement,
         map.terrain,
         character,
+        map,
         spawnPoint?.position
     );
 
