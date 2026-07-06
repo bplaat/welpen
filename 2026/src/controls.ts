@@ -28,6 +28,28 @@ const SKIN_WIDTH = 0.02;
 const COLLISION_CHECK_RADIUS = 20;
 const MAX_RESOLVE_ITER = 4;
 
+type BoxShape = {
+    cx: number;
+    cy: number;
+    cz: number;
+    hy: number;
+    hx: number;
+    axX: number;
+    axZ: number;
+    hz: number;
+    azX: number;
+    azZ: number;
+    broadR: number;
+};
+
+type SphereShape = {
+    cx: number;
+    cy: number;
+    cz: number;
+    r: number;
+    broadR: number;
+};
+
 function shortestAngleDelta(from: number, to: number): number {
     return Math.atan2(Math.sin(to - from), Math.cos(to - from));
 }
@@ -69,6 +91,8 @@ export class ThirdPersonControls {
     private readonly _compQuat = new THREE.Quaternion();
     private readonly _euler = new THREE.Euler();
     private readonly _localOfs = new THREE.Vector3();
+    private readonly collisionBoxes: BoxShape[] = [];
+    private readonly collisionSpheres: SphereShape[] = [];
 
     constructor(
         camera: THREE.PerspectiveCamera,
@@ -84,6 +108,7 @@ export class ThirdPersonControls {
         this.character = character;
         this.objects = map.objects;
         this.objectDefs = new Map(map.objectDefs.map((d) => [d.id, d]));
+        this.buildCollisionCache();
         this.defaultPos = spawnPos ? new THREE.Vector3(spawnPos[0], 0, spawnPos[2]) : new THREE.Vector3(0, 0, 20);
         this.loadFromStorage();
         const terrainBasedY = getTerrainY(this.terrain, this.playerPos.x, this.playerPos.z) + PLAYER_HEIGHT;
@@ -128,6 +153,85 @@ export class ThirdPersonControls {
                 pitch: this.pitch,
             })
         );
+    }
+
+    private buildCollisionCache(): void {
+        for (const inst of this.objects) {
+            const def = this.objectDefs.get(inst.defId);
+            if (!def) continue;
+            const sx = inst.scale?.[0] ?? 1;
+            const sy = inst.scale?.[1] ?? 1;
+            const sz = inst.scale?.[2] ?? 1;
+            this._euler.set(inst.rotation?.[0] ?? 0, inst.rotation?.[1] ?? 0, inst.rotation?.[2] ?? 0);
+            this._instQuat.setFromEuler(this._euler);
+
+            for (const comp of def.components) {
+                if (
+                    comp.type !== 'collision-box' &&
+                    comp.type !== 'collision-sphere' &&
+                    comp.type !== 'collision-capsule'
+                ) {
+                    continue;
+                }
+
+                this._localOfs.set(comp.position[0] * sx, comp.position[1] * sy, comp.position[2] * sz);
+                this._localOfs.applyQuaternion(this._instQuat);
+                const wx = inst.position[0] + this._localOfs.x;
+                const wy = inst.position[1] + this._localOfs.y;
+                const wz = inst.position[2] + this._localOfs.z;
+
+                if (comp.type === 'collision-box') {
+                    this._euler.set(comp.rotation[0], comp.rotation[1], comp.rotation[2]);
+                    this._compQuat.setFromEuler(this._euler);
+
+                    this._localOfs.set(comp.size[0] / 2, 0, 0).applyQuaternion(this._compQuat);
+                    this._localOfs.x *= sx;
+                    this._localOfs.y *= sy;
+                    this._localOfs.z *= sz;
+                    this._localOfs.applyQuaternion(this._instQuat);
+                    const hx = Math.sqrt(this._localOfs.x * this._localOfs.x + this._localOfs.z * this._localOfs.z);
+                    const axX = hx > 1e-6 ? this._localOfs.x / hx : 1;
+                    const axZ = hx > 1e-6 ? this._localOfs.z / hx : 0;
+
+                    this._localOfs.set(0, 0, comp.size[2] / 2).applyQuaternion(this._compQuat);
+                    this._localOfs.x *= sx;
+                    this._localOfs.y *= sy;
+                    this._localOfs.z *= sz;
+                    this._localOfs.applyQuaternion(this._instQuat);
+                    const hz = Math.sqrt(this._localOfs.x * this._localOfs.x + this._localOfs.z * this._localOfs.z);
+                    const azX = hz > 1e-6 ? this._localOfs.x / hz : 0;
+                    const azZ = hz > 1e-6 ? this._localOfs.z / hz : 1;
+
+                    this.collisionBoxes.push({
+                        cx: wx,
+                        cy: wy,
+                        cz: wz,
+                        hy: (comp.size[1] * sy) / 2,
+                        hx,
+                        axX,
+                        axZ,
+                        hz,
+                        azX,
+                        azZ,
+                        broadR: Math.sqrt(hx * hx + hz * hz),
+                    });
+                } else if (comp.type === 'collision-sphere') {
+                    const r = comp.radius * Math.max(sx, sy, sz);
+                    this.collisionSpheres.push({ cx: wx, cy: wy, cz: wz, r, broadR: r });
+                } else {
+                    this._localOfs.set(0, comp.height * sy, 0).applyQuaternion(this._instQuat);
+                    const r = comp.radius * Math.max(sx, sz);
+                    this.collisionSpheres.push({ cx: wx, cy: wy, cz: wz, r, broadR: r });
+                    this.collisionSpheres.push({
+                        cx: wx + this._localOfs.x,
+                        cy: wy + this._localOfs.y,
+                        cz: wz + this._localOfs.z,
+                        r,
+                        broadR: r,
+                    });
+                }
+            }
+        }
     }
 
     private bindEvents(): void {
@@ -289,76 +393,9 @@ export class ThirdPersonControls {
     }
 
     private resolveCollisions(terrainGroundY: number): void {
-        // Gather nearby collision boxes and spheres from object instances
-        type BoxShape = { cx: number; cy: number; cz: number; hx: number; hy: number; hz: number; yaw: number };
-        type SphereShape = { cx: number; cy: number; cz: number; r: number };
-        const boxes: BoxShape[] = [];
-        const spheres: SphereShape[] = [];
-
         const px = this.playerPos.x;
         const pz = this.playerPos.z;
         const r2 = COLLISION_CHECK_RADIUS * COLLISION_CHECK_RADIUS;
-
-        for (const inst of this.objects) {
-            const dx = inst.position[0] - px;
-            const dz = inst.position[2] - pz;
-            if (dx * dx + dz * dz > r2) continue;
-            const def = this.objectDefs.get(inst.defId);
-            if (!def) continue;
-            const sx = inst.scale?.[0] ?? 1;
-            const sy = inst.scale?.[1] ?? 1;
-            const sz = inst.scale?.[2] ?? 1;
-            // Full 3D instance rotation quaternion
-            this._euler.set(inst.rotation?.[0] ?? 0, inst.rotation?.[1] ?? 0, inst.rotation?.[2] ?? 0);
-            this._instQuat.setFromEuler(this._euler);
-            for (const comp of def.components) {
-                // Apply instance scale then full rotation to the component's local position offset
-                this._localOfs.set(comp.position[0] * sx, comp.position[1] * sy, comp.position[2] * sz);
-                this._localOfs.applyQuaternion(this._instQuat);
-                const wx = inst.position[0] + this._localOfs.x;
-                const wy = inst.position[1] + this._localOfs.y;
-                const wz = inst.position[2] + this._localOfs.z;
-
-                if (comp.type === 'collision-box') {
-                    // Combine instance rotation with component's own rotation for box orientation
-                    this._euler.set(comp.rotation[0], comp.rotation[1], comp.rotation[2]);
-                    this._compQuat.setFromEuler(this._euler);
-                    this._compQuat.premultiply(this._instQuat);
-                    // Extract world-space Y yaw from the combined quaternion for the 2D collision test
-                    const compYaw = Math.atan2(
-                        2 * (this._compQuat.w * this._compQuat.y + this._compQuat.x * this._compQuat.z),
-                        1 - 2 * (this._compQuat.y * this._compQuat.y + this._compQuat.z * this._compQuat.z)
-                    );
-                    boxes.push({
-                        cx: wx,
-                        cy: wy,
-                        cz: wz,
-                        hx: (comp.size[0] * sx) / 2,
-                        hy: (comp.size[1] * sy) / 2,
-                        hz: (comp.size[2] * sz) / 2,
-                        yaw: compYaw,
-                    });
-                } else if (comp.type === 'collision-sphere') {
-                    spheres.push({
-                        cx: wx,
-                        cy: wy,
-                        cz: wz,
-                        r: comp.radius * Math.max(sx, sy, sz),
-                    });
-                } else if (comp.type === 'collision-capsule') {
-                    // Top sphere center: offset by height along the instance's up axis
-                    this._localOfs.set(0, comp.height * sy, 0).applyQuaternion(this._instQuat);
-                    const scale = Math.max(sx, sz);
-                    spheres.push({ cx: wx, cy: wy, cz: wz, r: comp.radius * scale });
-                    spheres.push({
-                        cx: wx + this._localOfs.x,
-                        cy: wy + this._localOfs.y,
-                        cz: wz + this._localOfs.z,
-                        r: comp.radius * scale,
-                    });
-                }
-            }
-        }
 
         let overrideGroundY = terrainGroundY;
         const feetY = () => this.playerPos.y - PLAYER_HEIGHT;
@@ -369,15 +406,17 @@ export class ThirdPersonControls {
             let pushX = 0;
             let pushZ = 0;
 
-            for (const box of boxes) {
-                // Rotate player XZ into box local frame using Ry(-yaw) = Ry(yaw)^T
-                // local X world dir = (cosY, 0, -sinY), local Z world dir = (sinY, 0, cosY)
+            for (const box of this.collisionBoxes) {
+                const broadX = px - box.cx;
+                const broadZ = pz - box.cz;
+                const broadLimit = COLLISION_CHECK_RADIUS + box.broadR;
+                if (broadX * broadX + broadZ * broadZ > Math.max(r2, broadLimit * broadLimit)) continue;
+
+                // Project player offset onto the true box local X and Z axes
                 const relX = this.playerPos.x - box.cx;
                 const relZ = this.playerPos.z - box.cz;
-                const cosY = Math.cos(box.yaw);
-                const sinY = Math.sin(box.yaw);
-                const localX = cosY * relX - sinY * relZ;
-                const localZ = sinY * relX + cosY * relZ;
+                const localX = box.axX * relX + box.axZ * relZ;
+                const localZ = box.azX * relX + box.azZ * relZ;
 
                 const overlapX = PLAYER_RADIUS + box.hx - Math.abs(localX);
                 const overlapZ = PLAYER_RADIUS + box.hz - Math.abs(localZ);
@@ -405,26 +444,31 @@ export class ThirdPersonControls {
                     continue;
                 }
 
-                // Case B: head entered box from below (feet below box bottom) - ceiling hit
-                if (feetY() < boxBottom) {
-                    if (this.verticalVel > 0) this.verticalVel = 0;
+                // Case B: head poked into box bottom while jumping - kill upward velocity only
+                if (feetY() < boxBottom && this.verticalVel > 0) {
+                    this.verticalVel = 0;
                     this.playerPos.y = boxBottom - SKIN_WIDTH;
                     continue;
                 }
 
-                // Case D: player deeply inside box - accumulate lateral push
+                // Case D: player deeply inside box - push along the axis of least overlap
                 const signX = localX >= 0 ? 1 : -1;
                 const signZ = localZ >= 0 ? 1 : -1;
                 if (overlapX < overlapZ) {
-                    pushX += cosY * (overlapX * signX);
-                    pushZ += -sinY * (overlapX * signX);
+                    pushX += box.axX * (overlapX * signX);
+                    pushZ += box.axZ * (overlapX * signX);
                 } else {
-                    pushX += sinY * (overlapZ * signZ);
-                    pushZ += cosY * (overlapZ * signZ);
+                    pushX += box.azX * (overlapZ * signZ);
+                    pushZ += box.azZ * (overlapZ * signZ);
                 }
             }
 
-            for (const sph of spheres) {
+            for (const sph of this.collisionSpheres) {
+                const broadX = px - sph.cx;
+                const broadZ = pz - sph.cz;
+                const broadLimit = COLLISION_CHECK_RADIUS + sph.broadR;
+                if (broadX * broadX + broadZ * broadZ > Math.max(r2, broadLimit * broadLimit)) continue;
+
                 const dx = this.playerPos.x - sph.cx;
                 const dz = this.playerPos.z - sph.cz;
                 const dist2D = Math.sqrt(dx * dx + dz * dz);
