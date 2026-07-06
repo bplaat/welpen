@@ -28,6 +28,14 @@ import {
     BUILTIN_DEF_POLYGON_ID,
 } from './builtins.ts';
 
+const BUILTIN_IDS = new Set([
+    BUILTIN_DEF_SPAWN_ID,
+    BUILTIN_DEF_POINT_ID,
+    BUILTIN_DEF_CIRCLE_ID,
+    BUILTIN_DEF_SPLINE_ID,
+    BUILTIN_DEF_POLYGON_ID,
+]);
+
 // --- Terrain splatmap ---
 
 export function createSplatMap(terrain: Terrain): THREE.DataTexture {
@@ -813,6 +821,7 @@ export function buildBuiltinGroup(instance: ObjectInstance): THREE.Group {
     group.position.set(instance.position[0], instance.position[1], instance.position[2]);
     group.userData['instanceId'] = instance.id;
     group.userData['isBuiltin'] = true;
+    group.userData['defId'] = instance.defId;
 
     switch (instance.defId) {
         case BUILTIN_DEF_SPAWN_ID: {
@@ -981,6 +990,11 @@ export function rebuildObjectGroup(group: THREE.Group, def: ObjectDef, instance:
 
 // --- Renderer context ---
 
+export interface DebugFlags {
+    showCollision: boolean;
+    showHidden: boolean;
+}
+
 export interface RendererContext {
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
@@ -992,6 +1006,8 @@ export interface RendererContext {
     instancedDefs: Map<string, InstancedDefData>;
     ambientLight: THREE.AmbientLight;
     sunLight: THREE.DirectionalLight;
+    collisionGroup: THREE.Group;
+    debugFlags: DebugFlags;
     // When set, shadow frustum tracks this point instead of camera.position.
     // Use orbitControls.target in the editor so camera rotation doesn't pop shadows.
     shadowOrigin?: THREE.Vector3;
@@ -1080,6 +1096,43 @@ export function createRenderer(container: HTMLElement, gameMap: GameMap): Render
         for (const m of data.meshes) m.instanceMatrix.needsUpdate = true;
     }
 
+    // Third pass: builtin instances (spawn, point, spline, etc.) - hidden by default
+    for (const instance of gameMap.objects) {
+        if (!BUILTIN_IDS.has(instance.defId)) continue;
+        const group = buildBuiltinGroup(instance);
+        group.visible = false;
+        scene.add(group);
+        objectGroups.set(instance.id, group);
+    }
+
+    // Build collision wireframe overlay (hidden by default)
+    const collisionGroup = new THREE.Group();
+    collisionGroup.visible = false;
+    scene.add(collisionGroup);
+    for (const instance of gameMap.objects) {
+        const def = gameMap.objectDefs.find((d) => d.id === instance.defId);
+        if (!def) continue;
+        const collComps = def.components.filter(
+            (c): c is CollisionBoxComponent | CollisionSphereComponent | CollisionCapsuleComponent =>
+                c.type === 'collision-box' || c.type === 'collision-sphere' || c.type === 'collision-capsule'
+        );
+        if (collComps.length === 0) continue;
+        const wfGroup = new THREE.Group();
+        wfGroup.position.set(instance.position[0], instance.position[1], instance.position[2]);
+        if (!isAutoRotatedDef(def)) {
+            wfGroup.rotation.set(
+                instance.rotation?.[0] ?? 0,
+                instance.rotation?.[1] ?? 0,
+                instance.rotation?.[2] ?? 0
+            );
+        }
+        wfGroup.scale.set(instance.scale?.[0] ?? 1, instance.scale?.[1] ?? 1, instance.scale?.[2] ?? 1);
+        for (const comp of collComps) {
+            wfGroup.add(buildCollisionWireframe(comp));
+        }
+        collisionGroup.add(wfGroup);
+    }
+
     return {
         scene,
         camera,
@@ -1091,6 +1144,11 @@ export function createRenderer(container: HTMLElement, gameMap: GameMap): Render
         instancedDefs,
         ambientLight,
         sunLight,
+        collisionGroup,
+        debugFlags: {
+            showCollision: false,
+            showHidden: false,
+        },
     };
 }
 
@@ -1159,4 +1217,12 @@ export function renderFrame(ctx: RendererContext): void {
         }
     }
     ctx.renderer.render(ctx.scene, ctx.camera);
+}
+
+export function applyDebugFlags(ctx: RendererContext): void {
+    ctx.collisionGroup.visible = ctx.debugFlags.showCollision;
+    for (const [, group] of ctx.objectGroups) {
+        if (!group.userData['isBuiltin']) continue;
+        group.visible = ctx.debugFlags.showHidden;
+    }
 }

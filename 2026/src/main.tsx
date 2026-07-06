@@ -6,7 +6,8 @@
 
 import './game.css';
 import { render } from 'preact';
-import { createRenderer, renderFrame } from './renderer.ts';
+import { createRenderer, renderFrame, applyDebugFlags } from './renderer.ts';
+import type { DebugFlags } from './renderer.ts';
 import { ThirdPersonControls } from './controls.ts';
 import { loadMap } from './map.ts';
 import { BUILTIN_DEF_SPAWN_ID } from './builtins.ts';
@@ -100,6 +101,35 @@ async function main(): Promise<void> {
     map.terrain.regionMap ??= new Array(map.terrain.width * map.terrain.depth).fill(-1) as number[];
     const ctx = createRenderer(document.body, map);
     ctx.scene.add(character.group);
+
+    if (import.meta.env.DEV) {
+        const panel = document.createElement('div');
+        panel.id = 'debug-toggles';
+        const LS_DEBUG_KEY = 'wildwest_debug';
+        const savedFlags = JSON.parse(localStorage.getItem(LS_DEBUG_KEY) ?? '{}') as Partial<DebugFlags>;
+        const entries: [keyof DebugFlags, string][] = [
+            ['showCollision', 'Collision'],
+            ['showHidden', 'Hidden objects'],
+        ];
+        for (const [key, label] of entries) {
+            const lbl = document.createElement('label');
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = savedFlags[key] ?? false;
+            ctx.debugFlags[key] = cb.checked;
+            cb.addEventListener('change', () => {
+                ctx.debugFlags[key] = cb.checked;
+                applyDebugFlags(ctx);
+                const current = JSON.parse(localStorage.getItem(LS_DEBUG_KEY) ?? '{}') as Partial<DebugFlags>;
+                current[key] = cb.checked;
+                localStorage.setItem(LS_DEBUG_KEY, JSON.stringify(current));
+            });
+            lbl.append(cb, ' ' + label);
+            panel.append(lbl);
+        }
+        applyDebugFlags(ctx);
+        document.body.appendChild(panel);
+    }
 
     const spawnPoint = map.objects.find((o) => o.defId === BUILTIN_DEF_SPAWN_ID);
     const controls = new ThirdPersonControls(
