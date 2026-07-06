@@ -16,17 +16,17 @@ concurrency:
 
 jobs:
   build-and-deploy:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Debian packages
         run: |
           sudo apt-get update
           sudo apt-get install -y imagemagick optipng protobuf-compiler
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - name: Install NPM dependencies
         run: |
           (cd 2024 && npm ci)
@@ -35,8 +35,8 @@ jobs:
         run: ./meta.sh check
       - name: Build website
         run: ./meta.sh build
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: './target'
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
