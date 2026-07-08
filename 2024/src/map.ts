@@ -218,7 +218,7 @@ export default class Map {
                     Math.floor(window.innerWidth / 2 + (x - camera.x) * camera.tileSize),
                     Math.floor(window.innerHeight / 2 + (y - camera.y) * camera.tileSize),
                     Math.ceil(camera.tileSize),
-                    Math.ceil(camera.tileSize)
+                    Math.ceil(camera.tileSize),
                 );
                 if (!tileRect.intersects(windowRect)) continue;
                 if (DEBUG || this.explored[y * this.width + x] === 1) {
@@ -232,7 +232,7 @@ export default class Map {
                         tileRect.x,
                         tileRect.y,
                         tileRect.width,
-                        tileRect.height
+                        tileRect.height,
                     );
                 } else {
                     ctx.fillStyle = '#222';
@@ -252,7 +252,7 @@ export default class Map {
                     Math.floor(window.innerWidth / 2 + (x - camera.x) * camera.tileSize),
                     Math.floor(window.innerHeight / 2 + (y - camera.y) * camera.tileSize),
                     Math.ceil(camera.tileSize),
-                    Math.ceil(camera.tileSize)
+                    Math.ceil(camera.tileSize),
                 );
                 if (!tileRect.intersects(windowRect)) continue;
                 if ((DEBUG || this.explored[y * this.width + x] === 1) && this.sight[y * this.width + x] === 0) {

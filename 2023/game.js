@@ -106,7 +106,7 @@ gl.bufferData(
 
         -0.5, -0.5, 0, 0, 1, 0.5, 0.5, 0, 1, 0, -0.5, 0.5, 0, 0, 0,
     ]),
-    gl.STATIC_DRAW
+    gl.STATIC_DRAW,
 );
 gl.enableVertexAttribArray(positionAttribute);
 gl.vertexAttribPointer(positionAttribute, 3, gl.FLOAT, false, 5 * 4, 0);
@@ -209,7 +209,7 @@ function loadTexture(url, transparent, flipY = false, repeat = false) {
             transparent ? gl.RGBA : gl.RGB,
             transparent ? gl.RGBA : gl.RGB,
             gl.UNSIGNED_BYTE,
-            image
+            image,
         );
         gl.generateMipmap(gl.TEXTURE_2D);
     };
@@ -523,7 +523,7 @@ class Unit extends Sprite {
             redPart.scale.y = 0.1;
             redPart.rotation.y = Math.atan2(
                 camera.position.x - redPart.position.x,
-                camera.position.z - redPart.position.z
+                camera.position.z - redPart.position.z,
             );
             redPart.updateMatrix();
             gl.uniformMatrix4fv(matrixUniform, false, redPart.matrix.elements);
@@ -543,7 +543,7 @@ class Unit extends Sprite {
             greenPart.scale.y = 0.1;
             greenPart.rotation.y = Math.atan2(
                 camera.position.x - greenPart.position.x,
-                camera.position.z - greenPart.position.z
+                camera.position.z - greenPart.position.z,
             );
             greenPart.updateMatrix();
             gl.uniformMatrix4fv(matrixUniform, false, greenPart.matrix.elements);
@@ -866,14 +866,14 @@ function render() {
         gl.uniformMatrix4fv(
             matrixUniform,
             false,
-            Matrix4.rect((window.innerWidth - 32) / 2, (window.innerHeight - 4) / 2, 32, 4).elements
+            Matrix4.rect((window.innerWidth - 32) / 2, (window.innerHeight - 4) / 2, 32, 4).elements,
         );
         gl.uniform4f(colorUniform, 1, 1, 1, 0.9);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         gl.uniformMatrix4fv(
             matrixUniform,
             false,
-            Matrix4.rect((window.innerWidth - 4) / 2, (window.innerHeight - 32) / 2, 4, 32).elements
+            Matrix4.rect((window.innerWidth - 4) / 2, (window.innerHeight - 32) / 2, 4, 32).elements,
         );
         gl.drawArrays(gl.TRIANGLES, 0, 6);
 
@@ -888,8 +888,8 @@ function render() {
                     (window.innerWidth - gunSize * 0.6) / 2,
                     window.innerHeight - gunSize * 0.6,
                     gunSize,
-                    gunSize * 0.6
-                ).elements
+                    gunSize * 0.6,
+                ).elements,
             );
         } else {
             gl.uniformMatrix4fv(
@@ -899,8 +899,8 @@ function render() {
                     (window.innerWidth - gunSize * 0.6) / 2,
                     window.innerHeight - gunSize * 0.5,
                     gunSize,
-                    gunSize * 0.5
-                ).elements
+                    gunSize * 0.5,
+                ).elements,
             );
         }
         gl.uniform4f(colorUniform, 1, 1, 1, 1);
@@ -913,7 +913,7 @@ function render() {
         gl.uniformMatrix4fv(
             matrixUniform,
             false,
-            Matrix4.rect(32, window.innerHeight - 16 - 32, healthbarSize, 16).elements
+            Matrix4.rect(32, window.innerHeight - 16 - 32, healthbarSize, 16).elements,
         );
         gl.uniform4f(colorUniform, 1, 0, 0, 1);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -922,7 +922,7 @@ function render() {
         gl.uniformMatrix4fv(
             matrixUniform,
             false,
-            Matrix4.rect(32, window.innerHeight - 16 - 32, (health / maxHealth) * healthbarSize, 16).elements
+            Matrix4.rect(32, window.innerHeight - 16 - 32, (health / maxHealth) * healthbarSize, 16).elements,
         );
         gl.uniform4f(colorUniform, 0, 1, 0, 1);
         gl.drawArrays(gl.TRIANGLES, 0, 6);

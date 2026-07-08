@@ -16,7 +16,7 @@ let player = {},
     running;
 
 function start() {
-    (player.x = canvas.width / 2),
+    ((player.x = canvas.width / 2),
         (player.y = canvas.height / 2),
         (player.size = 32),
         (player.speed = 2),
@@ -27,7 +27,7 @@ function start() {
         (score = 0),
         (key = 's'),
         (running = true),
-        (pause = false);
+        (pause = false));
 }
 
 function loop() {
@@ -155,7 +155,7 @@ function loop() {
         ctx.fillText(
             monster.character,
             Math.floor(monster.x) - monster.size / 2,
-            Math.floor(monster.y) - monster.size / 2
+            Math.floor(monster.y) - monster.size / 2,
         );
     }
 

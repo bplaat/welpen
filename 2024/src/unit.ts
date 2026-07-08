@@ -349,13 +349,13 @@ export default class Unit extends Point {
                             newX - unitType.width / 2 + unitType.collision.x,
                             newY - unitType.height + unitType.collision.y,
                             unitType.collision.w,
-                            unitType.collision.h
+                            unitType.collision.h,
                         );
                         const otherCollisionBox = new Rect(
                             other.x - otherType.width / 2 + otherType.collision.x,
                             other.y - otherType.height + otherType.collision.y,
                             otherType.collision.w,
-                            otherType.collision.h
+                            otherType.collision.h,
                         );
                         if (collisionBox.intersects(otherCollisionBox)) {
                             canMove = false;
@@ -384,7 +384,7 @@ export default class Unit extends Point {
             window.innerWidth / 2 + (this.x - camera.x - unitType.width / 2 + unitType.collision.x) * camera.tileSize,
             window.innerHeight / 2 + (this.y - camera.y - unitType.height + unitType.collision.y) * camera.tileSize,
             unitType.collision.w * camera.tileSize,
-            unitType.collision.h * camera.tileSize
+            unitType.collision.h * camera.tileSize,
         );
         if (!windowRect.intersects(collisionRect)) return;
 
@@ -403,7 +403,7 @@ export default class Unit extends Point {
                 -(window.innerWidth / 2 + (this.x - camera.x + unitType.anchor.x) * camera.tileSize),
                 window.innerHeight / 2 + (this.y - camera.y - unitType.anchor.y) * camera.tileSize,
                 unitType.width * camera.tileSize,
-                unitType.height * camera.tileSize
+                unitType.height * camera.tileSize,
             );
             ctx.restore();
         } else {
@@ -416,7 +416,7 @@ export default class Unit extends Point {
                 window.innerWidth / 2 + (this.x - camera.x - unitType.anchor.x) * camera.tileSize,
                 window.innerHeight / 2 + (this.y - camera.y - unitType.anchor.y) * camera.tileSize,
                 unitType.width * camera.tileSize,
-                unitType.height * camera.tileSize
+                unitType.height * camera.tileSize,
             );
         }
 
@@ -432,7 +432,7 @@ export default class Unit extends Point {
                 window.innerWidth / 2 + (this.x - camera.x) * camera.tileSize - camera.tileSize / 20 / 2,
                 window.innerHeight / 2 + (this.y - camera.y) * camera.tileSize - camera.tileSize / 20 / 2,
                 camera.tileSize / 20,
-                camera.tileSize / 20
+                camera.tileSize / 20,
             );
 
             if (this.target) {
@@ -444,7 +444,7 @@ export default class Unit extends Point {
                 ctx.beginPath();
                 ctx.moveTo(
                     window.innerWidth / 2 + (this.x - camera.x) * camera.tileSize,
-                    window.innerHeight / 2 + (this.y - camera.y) * camera.tileSize
+                    window.innerHeight / 2 + (this.y - camera.y) * camera.tileSize,
                 );
                 // for (const point of this.target.path || []) {
                 //     ctx.lineTo(
@@ -454,7 +454,7 @@ export default class Unit extends Point {
                 // }
                 ctx.lineTo(
                     window.innerWidth / 2 + (targetX - camera.x) * camera.tileSize,
-                    window.innerHeight / 2 + (targetY - camera.y) * camera.tileSize
+                    window.innerHeight / 2 + (targetY - camera.y) * camera.tileSize,
                 );
                 ctx.stroke();
 
@@ -463,7 +463,7 @@ export default class Unit extends Point {
                     window.innerWidth / 2 + (targetX - camera.x) * camera.tileSize - camera.tileSize / 20 / 2,
                     window.innerHeight / 2 + (targetY - camera.y) * camera.tileSize - camera.tileSize / 20 / 2,
                     camera.tileSize / 20,
-                    camera.tileSize / 20
+                    camera.tileSize / 20,
                 );
             }
         }
@@ -478,7 +478,7 @@ export default class Unit extends Point {
                 collisionRect.x,
                 collisionRect.y - padding * 1.5 - healthBarHeight,
                 healthBarWidth,
-                healthBarHeight
+                healthBarHeight,
             );
             ctx.fillStyle = '#000';
             ctx.fillRect(healthBarRect.x - 1, healthBarRect.y - 1, healthBarRect.width + 2, healthBarRect.height + 2);
@@ -491,7 +491,7 @@ export default class Unit extends Point {
                 healthBarRect.x,
                 healthBarRect.y,
                 healthBarRect.width * (this.health / unitTypes[this.type].health!),
-                healthBarRect.height
+                healthBarRect.height,
             );
 
             // Draw selection outline
@@ -503,7 +503,7 @@ export default class Unit extends Point {
                 collisionRect.y - padding + 1,
                 collisionRect.width + padding * 2,
                 collisionRect.height + padding * 2,
-                collisionRect.width / 8
+                collisionRect.width / 8,
             );
             ctx.stroke();
             ctx.strokeStyle = '#fff';
@@ -513,7 +513,7 @@ export default class Unit extends Point {
                 collisionRect.y - padding,
                 collisionRect.width + padding * 2,
                 collisionRect.height + padding * 2,
-                collisionRect.width / 8
+                collisionRect.width / 8,
             );
             ctx.stroke();
         }

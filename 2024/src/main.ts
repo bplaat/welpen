@@ -212,7 +212,7 @@ class GameState {
                 units: this.units.map((u) => u.toJSON()),
                 map: this.map.toJSON(),
                 camera: this.camera.toJSON(),
-            })
+            }),
         );
     }
 }
@@ -225,7 +225,7 @@ function updateState() {
         state.camera,
         state.map,
         state.players.find((p) => p.type === PlayerType.Player)!,
-        state.units
+        state.units,
     );
     minimap = new Minimap(state.map, state.units, state.camera, controls);
 }

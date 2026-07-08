@@ -22,8 +22,7 @@ function check_copyright() {
 function check_web() {
     # Format
     echo "Checking web formatting..."
-    # This is the default Prettier version, in the VSCode extension :|
-    npx --prefer-offline --yes prettier@2.8.8 --check --write $(find . \( -name "*.html" -o -name "*.js" -o -name "*.ts" -o -name "*.css" \) ! -name "*.min.js" | grep -v src-gen | grep -v node_modules | grep -v target)
+    npx --prefer-offline --yes prettier@3.8.4 --check --write $(find . \( -name "*.html" -o -name "*.js" -o -name "*.ts" -o -name "*.css" \) ! -name "*.min.js" | grep -v src-gen | grep -v node_modules | grep -v target)
 }
 
 function check() {

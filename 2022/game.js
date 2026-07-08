@@ -265,7 +265,7 @@ function draw() {
                 object.y - camera.y + height / 2,
                 size,
                 size,
-                object.angle - Math.PI / 2
+                object.angle - Math.PI / 2,
             );
         } else {
             ctx.font = `${size}px sans-serif`;

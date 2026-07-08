@@ -42,5 +42,5 @@ Spritesmith.run(
             console.error('optipng not found or failed', err);
             return;
         }
-    }
+    },
 );

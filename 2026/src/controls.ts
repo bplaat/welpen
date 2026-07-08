@@ -100,7 +100,7 @@ export class ThirdPersonControls {
         terrain: Terrain,
         character: CharacterController,
         map: { objects: ObjectInstance[]; objectDefs: ObjectDef[] },
-        spawnPos?: [number, number, number]
+        spawnPos?: [number, number, number],
     ) {
         this.camera = camera;
         this.domElement = domElement;
@@ -151,7 +151,7 @@ export class ThirdPersonControls {
                 z: this.playerPos.z,
                 yaw: this.yaw,
                 pitch: this.pitch,
-            })
+            }),
         );
     }
 

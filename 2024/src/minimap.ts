@@ -85,13 +85,13 @@ export default class Minimap {
             0,
             window.innerHeight - (Minimap.SIZE + Minimap.PADDING * 2),
             Minimap.SIZE + Minimap.PADDING * 2,
-            Minimap.SIZE + Minimap.PADDING * 2
+            Minimap.SIZE + Minimap.PADDING * 2,
         );
         this.minimapRect = new Rect(
             this.rect.x + Minimap.PADDING,
             this.rect.y + Minimap.PADDING,
             this.rect.width - Minimap.PADDING * 2,
-            this.rect.height - Minimap.PADDING * 2
+            this.rect.height - Minimap.PADDING * 2,
         );
     }
 
@@ -127,7 +127,7 @@ export default class Minimap {
             if (event.button === 2) {
                 const point = new Point(
                     ((event.clientX - this.minimapRect.x) / this.minimapRect.width) * this.map.width,
-                    ((event.clientY - this.minimapRect.y) / this.minimapRect.height) * this.map.height
+                    ((event.clientY - this.minimapRect.y) / this.minimapRect.height) * this.map.height,
                 );
                 for (const unit of this.controls.selectedUnits) {
                     const unitType = unitTypes[unit.type];
@@ -163,7 +163,7 @@ export default class Minimap {
                     this.minimapRect.x + x * (Minimap.SIZE / this.map.width),
                     this.minimapRect.y + y * (Minimap.SIZE / this.map.height),
                     Minimap.SIZE / this.map.width,
-                    Minimap.SIZE / this.map.height
+                    Minimap.SIZE / this.map.height,
                 );
             }
         }
@@ -176,7 +176,7 @@ export default class Minimap {
             this.minimapRect.y +
                 ((this.camera.y - window.innerHeight / (2 * this.camera.tileSize)) / this.map.height) * Minimap.SIZE,
             (window.innerWidth / (this.camera.tileSize * this.map.width)) * Minimap.SIZE,
-            (window.innerHeight / (this.camera.tileSize * this.map.height)) * Minimap.SIZE
+            (window.innerHeight / (this.camera.tileSize * this.map.height)) * Minimap.SIZE,
         );
         ctx.lineWidth = 1;
         ctx.save();

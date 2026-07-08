@@ -48,7 +48,7 @@ export class Button extends Label {
         onClick: () => void,
         rect?: Rect,
         font: string = '16px Arial',
-        textColor: string = '#fff'
+        textColor: string = '#fff',
     ) {
         super(text, rect, font, textColor);
         this.clickStarted = false;

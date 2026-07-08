@@ -22,7 +22,7 @@ function protoPlugin(): Plugin {
                     ' --ts_proto_out=./src-gen' +
                     ' --ts_proto_opt=esModuleInterop=true,forceLong=number,useOptionals=messages,env=browser,outputIndex=false' +
                     ' --proto_path=src/schemas src/schemas/common.proto src/schemas/objdefs.proto src/schemas/map.proto',
-                { stdio: 'inherit' }
+                { stdio: 'inherit' },
             );
         },
     };

@@ -97,7 +97,7 @@ export default class Controls {
                 Math.min(this.dragStart!.x, this.dragCurrent!.x),
                 Math.min(this.dragStart!.y, this.dragCurrent!.y),
                 Math.abs(this.dragCurrent!.x - this.dragStart!.x),
-                Math.abs(this.dragCurrent!.y - this.dragStart!.y)
+                Math.abs(this.dragCurrent!.y - this.dragStart!.y),
             );
             this.selectedUnits = [];
             for (const unit of this.units) {
@@ -109,7 +109,7 @@ export default class Controls {
                     window.innerHeight / 2 +
                         (unit.y - this.camera.y - unitType.height + unitType.collision.y) * this.camera.tileSize,
                     unitType.collision.w * this.camera.tileSize,
-                    unitType.collision.h * this.camera.tileSize
+                    unitType.collision.h * this.camera.tileSize,
                 );
                 if (selectedRect.intersects(collisionRect)) {
                     this.selectedUnits.push(unit);
@@ -129,7 +129,7 @@ export default class Controls {
                         window.innerHeight / 2 +
                             (unit.y - this.camera.y - unitType.height + unitType.collision.y) * this.camera.tileSize,
                         unitType.collision.w * this.camera.tileSize,
-                        unitType.collision.h * this.camera.tileSize
+                        unitType.collision.h * this.camera.tileSize,
                     );
                     return collisionRect.intersects(new Rect(0, 0, window.innerWidth, window.innerHeight));
                 });
@@ -142,7 +142,7 @@ export default class Controls {
         if (event.button === 2 && this.selectedUnits.length > 0) {
             const targetPoint = new Point(
                 (event.clientX - window.innerWidth / 2 + this.camera.x * this.camera.tileSize) / this.camera.tileSize,
-                (event.clientY - window.innerHeight / 2 + this.camera.y * this.camera.tileSize) / this.camera.tileSize
+                (event.clientY - window.innerHeight / 2 + this.camera.y * this.camera.tileSize) / this.camera.tileSize,
             );
 
             // Find nearest intersecting unit
@@ -153,7 +153,7 @@ export default class Controls {
                     unit.x - unitType.width / 2 + unitType.collision.x,
                     unit.y - unitType.height + unitType.collision.y,
                     unitType.collision.w,
-                    unitType.collision.h
+                    unitType.collision.h,
                 );
                 if (collisionRect.contains(targetPoint)) {
                     targetUnit = unit;
@@ -219,14 +219,14 @@ export default class Controls {
                 Math.min(dragStart.x, dragCurrent.x) + 1,
                 Math.min(dragStart.y, dragCurrent.y) + 1,
                 Math.abs(dragCurrent.x - dragStart.x),
-                Math.abs(dragCurrent.y - dragStart.y)
+                Math.abs(dragCurrent.y - dragStart.y),
             );
             ctx.strokeStyle = '#fff';
             ctx.strokeRect(
                 Math.min(dragStart.x, dragCurrent.x),
                 Math.min(dragStart.y, dragCurrent.y),
                 Math.abs(dragCurrent.x - dragStart.x),
-                Math.abs(dragCurrent.y - dragStart.y)
+                Math.abs(dragCurrent.y - dragStart.y),
             );
         }
     }

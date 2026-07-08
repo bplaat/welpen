@@ -62,12 +62,12 @@ export class TerrainEditor {
         e: MouseEvent,
         camera: THREE.PerspectiveCamera,
         canvas: HTMLCanvasElement,
-        brushSize: number
+        brushSize: number,
     ): THREE.Vector3 | null {
         const rect = canvas.getBoundingClientRect();
         const ndc = new THREE.Vector2(
             ((e.clientX - rect.left) / rect.width) * 2 - 1,
-            -((e.clientY - rect.top) / rect.height) * 2 + 1
+            -((e.clientY - rect.top) / rect.height) * 2 + 1,
         );
         this.raycaster.setFromCamera(ndc, camera);
         const hits = this.raycaster.intersectObject(this.terrainMesh);
@@ -89,7 +89,7 @@ export class TerrainEditor {
         delta: number,
         instances: ObjectInstance[],
         objectGroups: Map<string, THREE.Group>,
-        syncFn?: (instanceId: string) => void
+        syncFn?: (instanceId: string) => void,
     ): void {
         const { width, depth, cellSize, heights } = this.terrain;
         const halfW = ((width - 1) * cellSize) / 2;
@@ -129,7 +129,7 @@ export class TerrainEditor {
         delta: number,
         instances: ObjectInstance[],
         objectGroups: Map<string, THREE.Group>,
-        syncFn?: (instanceId: string) => void
+        syncFn?: (instanceId: string) => void,
     ): void {
         const { width, depth, cellSize, heights } = this.terrain;
         const halfW = ((width - 1) * cellSize) / 2;
@@ -185,7 +185,7 @@ export class TerrainEditor {
         layerIndex: number,
         brushSize: number,
         delta: number,
-        erase: boolean
+        erase: boolean,
     ): void {
         const { width, depth, cellSize, layerWeights } = this.terrain;
         while (layerWeights.length <= layerIndex) {
