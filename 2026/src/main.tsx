@@ -6,12 +6,17 @@
 
 import './game.css';
 import { render } from 'preact';
-import { createRenderer, renderFrame, applyDebugFlags } from './renderer.ts';
+import { createRenderer, renderFrame, applyDebugFlags, removeObjectInstance } from './renderer.ts';
 import type { DebugFlags } from './renderer.ts';
 import { ThirdPersonControls } from './controls.ts';
 import { loadMap } from './map.ts';
 import { BUILTIN_DEF_SPAWN_ID } from './builtins.ts';
 import { loadCharacter } from './character.ts';
+import { CollisionWorld } from './collision.ts';
+import { HoldableManager, ProjectileManager } from './gameplay.ts';
+import { ScriptRuntime } from './scripts.ts';
+import { WorldPersistence } from './persistence.ts';
+import { NpcManager } from './npc.ts';
 
 interface GameUIRefs {
     stats: (el: HTMLElement | null) => void;
@@ -22,6 +27,8 @@ interface GameUIRefs {
     joystickThumb: (el: HTMLElement | null) => void;
     lookZone: (el: HTMLElement | null) => void;
     btnJump: (el: HTMLElement | null) => void;
+    btnFire: (el: HTMLElement | null) => void;
+    reticle: (el: HTMLElement | null) => void;
 }
 
 function GameUI({ refs }: { refs: GameUIRefs }) {
@@ -30,9 +37,10 @@ function GameUI({ refs }: { refs: GameUIRefs }) {
             <div id="stats" ref={refs.stats}></div>
             <div id="instructions" ref={refs.instructions}>
                 Click to capture mouse &bull; WASD move &bull; Mouse look &bull; Shift sprint &bull; Space jump &bull;
-                Esc release
+                Left click fire when armed &bull; Esc release
             </div>
             <div id="region-name" ref={refs.region}></div>
+            <div id="reticle" ref={refs.reticle}></div>
             <div id="touch-controls">
                 <div id="joystick-zone" ref={refs.joystickZone}>
                     <div id="joystick-base" ref={refs.joystickBase}>
@@ -42,6 +50,9 @@ function GameUI({ refs }: { refs: GameUIRefs }) {
                 <div id="look-zone" ref={refs.lookZone}></div>
                 <button id="btn-jump" ref={refs.btnJump}>
                     Jump
+                </button>
+                <button id="btn-fire" ref={refs.btnFire}>
+                    Fire
                 </button>
             </div>
             <div id="landscape-prompt">
@@ -58,6 +69,8 @@ async function main(): Promise<void> {
     let joystickThumb!: HTMLElement;
     let lookZone!: HTMLElement;
     let btnJump!: HTMLElement;
+    let btnFire!: HTMLElement;
+    let reticle!: HTMLElement;
     let instructions: HTMLElement | null = null;
     let regionEl!: HTMLElement;
     let statsEl!: HTMLElement;
@@ -89,16 +102,30 @@ async function main(): Promise<void> {
                 btnJump: (el) => {
                     if (el) btnJump = el;
                 },
+                btnFire: (el) => {
+                    if (el) btnFire = el;
+                },
+                reticle: (el) => {
+                    if (el) reticle = el;
+                },
             }}
         />,
         document.getElementById('game-ui')!
     );
 
-    const [map, character] = await Promise.all([loadMap(), loadCharacter()]);
+    const map = await loadMap();
+    const playerDef = map.objectDefs.find((def) => def.player);
+    const playerComponent = playerDef?.components.find((component) => component.type === 'npc');
+    if (!playerComponent || playerComponent.type !== 'npc') {
+        throw new Error('Map must contain one player object definition with an NPC component');
+    }
+    const character = await loadCharacter(playerComponent);
     map.terrain.layers ??= [];
     map.terrain.layerWeights ??= [];
     map.regions ??= [];
     map.terrain.regionMap ??= new Array(map.terrain.width * map.terrain.depth).fill(-1) as number[];
+    const persistence = new WorldPersistence(map.id);
+    persistence.applyToMap(map);
     const ctx = createRenderer(document.body, map);
     ctx.scene.add(character.group);
 
@@ -127,19 +154,71 @@ async function main(): Promise<void> {
             lbl.append(cb, ' ' + label);
             panel.append(lbl);
         }
+        const resetSave = document.createElement('button');
+        resetSave.textContent = 'Reset saved world';
+        resetSave.addEventListener('click', () => {
+            persistence.reset();
+            localStorage.removeItem('wildwest_tps');
+            location.reload();
+        });
+        panel.append(resetSave);
         applyDebugFlags(ctx);
         document.body.appendChild(panel);
     }
 
     const spawnPoint = map.objects.find((o) => o.defId === BUILTIN_DEF_SPAWN_ID);
+    const collisionWorld = new CollisionWorld(map.terrain, map.objects, map.objectDefs);
     const controls = new ThirdPersonControls(
         ctx.camera,
         ctx.renderer.domElement,
         map.terrain,
         character,
-        map,
+        collisionWorld,
+        playerComponent,
         spawnPoint?.position
     );
+    const holdables = new HoldableManager(ctx.scene, character, ctx.camera, map.objectDefs);
+    const projectiles = new ProjectileManager(ctx.scene, collisionWorld);
+    const npcs = new NpcManager(map, ctx, (instance) => {
+        collisionWorld.updateInstance(instance);
+        persistence.setInstanceTransform(instance.id, instance.position, instance.rotation);
+    });
+    if (persistence.heldDefId) holdables.equip(persistence.heldDefId);
+    let scriptRuntime!: ScriptRuntime;
+    scriptRuntime = new ScriptRuntime(
+        map.objects,
+        map.objectDefs,
+        (command) => {
+            const source = map.objects.find((object) => object.id === command.instanceId);
+            if (!source) return;
+            if (command.type === 'giveHoldable') {
+                const def = map.objectDefs.find((candidate) => candidate.id === command.defId);
+                if (def?.holdable && holdables.equip(def.id)) persistence.setHeldDefId(def.id);
+                return;
+            }
+            if (command.type === 'moveNpc') {
+                npcs.setTarget(command.instanceId, command.position, command.mode);
+                return;
+            }
+            persistence.markInstanceDestroyed(source.id);
+            removeObjectInstance(ctx, source.id);
+            collisionWorld.removeInstance(source.id);
+            map.objects = map.objects.filter((object) => object.id !== source.id);
+            scriptRuntime.removeInstance(source.id);
+        },
+        (states) => persistence.setScriptStates(states),
+        persistence.scriptStates,
+    );
+    window.addEventListener('beforeunload', () => {
+        persistence.flush();
+        scriptRuntime.dispose();
+    });
+
+    ctx.renderer.domElement.addEventListener('mousedown', (event) => {
+        if (event.button === 0 && document.pointerLockElement === ctx.renderer.domElement) {
+            holdables.tryFire(ctx.camera, projectiles);
+        }
+    });
 
     // --- Touch controls ---
 
@@ -259,6 +338,16 @@ async function main(): Promise<void> {
         { passive: false }
     );
 
+    btnFire.addEventListener(
+        'touchstart',
+        (e) => {
+            e.preventDefault();
+            holdables.tryFire(ctx.camera, projectiles);
+            controls.activateTouch();
+        },
+        { passive: false }
+    );
+
     // --- HUD: instructions ---
     let instructionsHidden = false;
 
@@ -278,6 +367,11 @@ async function main(): Promise<void> {
         lastTime = now;
 
         controls.update(delta);
+        npcs.update(delta);
+        holdables.update(delta);
+        projectiles.update(delta);
+        scriptRuntime.update(delta, controls.getPosition(), holdables.heldDefId, map.objects);
+        reticle.classList.toggle('visible', holdables.isHoldingGun);
 
         if (!instructionsHidden && controls.isLocked()) {
             instructionsHidden = true;

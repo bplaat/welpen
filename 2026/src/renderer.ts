@@ -12,6 +12,7 @@ import type {
     CollisionSphereComponent,
     Component,
     FbxModelComponent,
+    NpcComponent,
     GameMap,
     Light,
     ObjectDef,
@@ -167,7 +168,7 @@ function loadFbxModel(path: string): Promise<THREE.Group> {
 }
 
 export function hasFbxComponent(def: ObjectDef): boolean {
-    return def.components.some((c) => c.type === 'fbx');
+    return def.components.some((c) => c.type === 'fbx' || c.type === 'npc');
 }
 
 export function waitForGroupLoads(group: THREE.Group): Promise<void> {
@@ -175,6 +176,8 @@ export function waitForGroupLoads(group: THREE.Group): Promise<void> {
     group.traverse((obj) => {
         const p = obj.userData['fbxLoadPromise'] as Promise<void> | undefined;
         if (p) promises.push(p);
+        const npc = obj.userData['npcLoadPromise'] as Promise<void> | undefined;
+        if (npc) promises.push(npc);
     });
     return Promise.all(promises).then(() => undefined);
 }
@@ -339,6 +342,75 @@ export function rebuildTerrain(ctx: RendererContext, terrain: Terrain): void {
 
 // --- Object instances ---
 
+export interface NpcVisualRuntime {
+    mixer: THREE.AnimationMixer;
+    actions: Map<'idle' | 'walk' | 'run', THREE.AnimationAction>;
+    current: 'idle' | 'walk' | 'run';
+}
+
+function animationForModel(clip: THREE.AnimationClip, model: THREE.Object3D): THREE.AnimationClip {
+    const result = clip.clone();
+    const nodeNames = new Set<string>();
+    model.traverse((object) => nodeNames.add(object.name));
+    result.tracks = result.tracks.filter((track) => {
+        const nodeName = track.name.slice(0, track.name.indexOf('.'));
+        return nodeNames.has(nodeName) && !track.name.endsWith('.position') && !track.name.endsWith('.scale');
+    });
+    return result;
+}
+
+function buildNpcMesh(comp: NpcComponent): THREE.Group {
+    const container = new THREE.Group();
+    container.position.fromArray(comp.position);
+    container.rotation.fromArray(comp.rotation);
+    container.scale.fromArray(comp.scale);
+    if (!comp.model) return container;
+    const animationPaths = [comp.idleAnimation, comp.walkAnimation, comp.runAnimation] as const;
+    const promise = Promise.all([
+        fbxLoader.loadAsync(comp.model),
+        ...animationPaths.map((path) => (path ? fbxLoader.loadAsync(path) : Promise.resolve(null))),
+    ])
+        .then(([model, idleSource, walkSource, runSource]) => {
+            if (comp.texture) {
+                const texture = loadTexture(comp.texture);
+                model.traverse((child) => {
+                    if (child instanceof THREE.Mesh || child instanceof THREE.SkinnedMesh) {
+                        child.material = new THREE.MeshLambertMaterial({ map: texture });
+                        child.castShadow = true;
+                        child.frustumCulled = false;
+                    }
+                });
+            } else {
+                model.traverse((child) => {
+                    if (child instanceof THREE.Mesh || child instanceof THREE.SkinnedMesh) {
+                        child.castShadow = true;
+                        child.frustumCulled = false;
+                    }
+                });
+            }
+            container.add(model);
+            const mixer = new THREE.AnimationMixer(model);
+            const actions = new Map<'idle' | 'walk' | 'run', THREE.AnimationAction>();
+            const sources = { idle: idleSource, walk: walkSource, run: runSource } as const;
+            for (const state of ['idle', 'walk', 'run'] as const) {
+                const clip = sources[state]?.animations[0] ?? (state === 'idle' ? model.animations[0] : undefined);
+                if (clip) actions.set(state, mixer.clipAction(animationForModel(clip, model)));
+            }
+            const idle = actions.get('idle') ?? actions.get('walk') ?? actions.get('run');
+            actions.get('walk')?.setEffectiveTimeScale(comp.walkAnimationSpeed);
+            actions.get('run')?.setEffectiveTimeScale(comp.runAnimationSpeed);
+            idle?.play();
+            container.userData['npcRuntime'] = {
+                mixer,
+                actions,
+                current: actions.get('idle') ? 'idle' : actions.get('walk') ? 'walk' : 'run',
+            } satisfies NpcVisualRuntime;
+        })
+        .catch((error: unknown) => console.error(`Failed to load NPC ${comp.model}:`, error));
+    container.userData['npcLoadPromise'] = promise;
+    return container;
+}
+
 function buildComponentMesh(comp: Component): THREE.Object3D | null {
     if (comp.type === 'collision-box' || comp.type === 'collision-sphere' || comp.type === 'collision-capsule') {
         return null;
@@ -440,6 +512,8 @@ function buildComponentMesh(comp: Component): THREE.Object3D | null {
             mesh.lookAt(camera.position);
         };
         return mesh;
+    } else if (comp.type === 'npc') {
+        return buildNpcMesh(comp);
     } else if (comp.type === 'fbx') {
         const container = new THREE.Group();
         container.position.set(comp.position[0], comp.position[1], comp.position[2]);
@@ -588,7 +662,7 @@ function compLocalMatrix(comp: VisualComponent): THREE.Matrix4 {
 }
 
 function buildInstancedMeshForComp(
-    comp: Exclude<VisualComponent, FbxModelComponent>,
+    comp: Exclude<VisualComponent, FbxModelComponent | NpcComponent>,
     capacity: number,
     defId: string,
 ): THREE.InstancedMesh {
@@ -653,9 +727,10 @@ function makeInstanceMatrix(instance: ObjectInstance): THREE.Matrix4 {
     );
 }
 
-function isVisualComp(c: Component): c is Exclude<VisualComponent, FbxModelComponent> {
+function isVisualComp(c: Component): c is Exclude<VisualComponent, FbxModelComponent | NpcComponent> {
     return (
         c.type !== 'fbx' &&
+        c.type !== 'npc' &&
         c.type !== 'collision-box' &&
         c.type !== 'collision-sphere' &&
         c.type !== 'collision-capsule'
@@ -738,6 +813,10 @@ export function removeObjectInstance(ctx: RendererContext, instanceId: string): 
         ctx.scene.remove(group);
         ctx.objectGroups.delete(instanceId);
     }
+    const collisionOverlay = ctx.collisionGroup.children.find(
+        (child) => child.userData['instanceId'] === instanceId,
+    );
+    if (collisionOverlay) ctx.collisionGroup.remove(collisionOverlay);
     for (const [, data] of ctx.instancedDefs) {
         const slot = data.slots.get(instanceId);
         if (slot !== undefined) {
@@ -1118,6 +1197,7 @@ export function createRenderer(container: HTMLElement, gameMap: GameMap): Render
         );
         if (collComps.length === 0) continue;
         const wfGroup = new THREE.Group();
+        wfGroup.userData['instanceId'] = instance.id;
         wfGroup.position.set(instance.position[0], instance.position[1], instance.position[2]);
         if (!isAutoRotatedDef(def)) {
             wfGroup.rotation.set(instance.rotation?.[0] ?? 0, instance.rotation?.[1] ?? 0, instance.rotation?.[2] ?? 0);

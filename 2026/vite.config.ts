@@ -35,6 +35,7 @@ const MIME: Record<string, string> = {
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.fbx': 'application/octet-stream',
+    '.js': 'text/javascript; charset=utf-8',
 };
 
 function serveDataPlugin(): Plugin {

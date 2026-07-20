@@ -100,6 +100,24 @@ canvas {
     letter-spacing: 0.05em;
 }
 
+#reticle {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    width: 8px;
+    height: 8px;
+    border: 2px solid rgba(255, 255, 255, 0.9);
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    pointer-events: none;
+    filter: drop-shadow(0 1px 2px #000);
+}
+
+#reticle.visible {
+    opacity: 1;
+}
+
 /* Touch controls - only shown on touch devices */
 #touch-controls {
     display: none;
@@ -150,7 +168,8 @@ canvas {
     pointer-events: all;
 }
 
-#btn-jump {
+#btn-jump,
+#btn-fire {
     position: absolute;
     bottom: 28px;
     right: 28px;
@@ -168,6 +187,11 @@ canvas {
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     user-select: none;
+}
+
+#btn-fire {
+    right: 110px;
+    bottom: 44px;
 }
 
 @media (hover: none) {

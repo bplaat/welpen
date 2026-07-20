@@ -73,10 +73,28 @@ export interface FbxModelComponent {
     position: [number, number, number];
     rotation: [number, number, number];
     scale: [number, number, number];
-    model: string; // path to .fbx file, e.g. data/models/tree.fbx
+    model: string; // path to .fbx file, e.g. data/models/props/tree.fbx
     texture: string; // optional texture override (empty = use model's own textures)
     repeatX: number;
     repeatY: number;
+}
+
+export interface NpcComponent {
+    type: 'npc';
+    position: [number, number, number];
+    rotation: [number, number, number];
+    scale: [number, number, number];
+    model: string;
+    texture: string;
+    idleAnimation: string;
+    walkAnimation: string;
+    runAnimation: string;
+    jumpAnimation: string;
+    walkSpeed: number;
+    runSpeed: number;
+    turnSpeed: number;
+    walkAnimationSpeed: number;
+    runAnimationSpeed: number;
 }
 
 export interface CollisionBoxComponent {
@@ -107,14 +125,36 @@ export type Component =
     | SphereComponent
     | SpriteComponent
     | FbxModelComponent
+    | NpcComponent
     | CollisionBoxComponent
     | CollisionSphereComponent
     | CollisionCapsuleComponent;
+
+export interface GunConfig {
+    cooldown: number;
+    projectileSpeed: number;
+    projectileLifetime: number;
+    projectileRadius: number;
+    projectileLength: number;
+}
+
+export interface HoldableItem {
+    type: 'gun';
+    bone: string;
+    position: [number, number, number];
+    rotation: [number, number, number];
+    scale: [number, number, number];
+    muzzlePosition: [number, number, number];
+    gun: GunConfig;
+}
 
 export interface ObjectDef {
     id: string; // UUIDv7 string
     name?: string;
     components: Component[];
+    scripts: string[];
+    holdable?: HoldableItem;
+    player?: boolean;
 }
 
 export interface ObjectInstance {

@@ -31,7 +31,7 @@ import {
     updateRegionOverlay,
     waitForGroupLoads,
 } from '../renderer.ts';
-import { loadMap, saveMap, uploadTexture, uploadModel } from '../map.ts';
+import { loadMap, saveMap, uploadTexture, uploadModel, uploadScript } from '../map.ts';
 import { generateId } from '../utils.ts';
 import {
     BUILTIN_DEF_SPAWN_ID,
@@ -48,6 +48,7 @@ import type {
     CubeComponent,
     CylinderComponent,
     FbxModelComponent,
+    NpcComponent,
     GameMap,
     ObjectDef,
     ObjectInstance,
@@ -569,8 +570,8 @@ function syncCompFromMesh(mesh: THREE.Object3D): void {
         return;
     }
 
-    const minScale = comp.type === 'fbx' ? 0.0001 : 0.01;
-    if (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx') {
+    const minScale = comp.type === 'fbx' || comp.type === 'npc' ? 0.0001 : 0.01;
+    if (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx' || comp.type === 'npc') {
         comp.rotation[0] = mesh.rotation.x;
         comp.rotation[1] = mesh.rotation.y;
         comp.rotation[2] = mesh.rotation.z;
@@ -600,13 +601,14 @@ function syncCompFromMesh(mesh: THREE.Object3D): void {
         comp.type === 'plane' ||
         comp.type === 'cylinder' ||
         comp.type === 'sphere' ||
-        comp.type === 'fbx'
+        comp.type === 'fbx' ||
+        comp.type === 'npc'
     ) {
         setVal('comp-rot-x', comp.rotation[0]);
         setVal('comp-rot-y', comp.rotation[1]);
         setVal('comp-rot-z', comp.rotation[2]);
     }
-    if (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx') {
+    if (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx' || comp.type === 'npc') {
         setVal('comp-sz-x', comp.scale[0]);
         setVal('comp-sz-y', comp.scale[1]);
         setVal('comp-sz-z', comp.scale[2]);
@@ -839,6 +841,7 @@ function DefsLeftPanel() {
         billboard: '🖼',
         sprite: '✦',
         fbx: '📦',
+        npc: '🤠',
         'collision-box': '[b]',
         'collision-sphere': '[s]',
         'collision-capsule': '[c]',
@@ -852,7 +855,7 @@ function DefsLeftPanel() {
                 position: [0, 0.5, 0],
                 rotation: [0, 0, 0],
                 scale: [1, 1, 1],
-                texture: 'data/textures/placeholder.png',
+                texture: 'data/textures/system/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -863,7 +866,7 @@ function DefsLeftPanel() {
                 position: [0, 0.5, 0],
                 rotation: [0, 0, 0],
                 scale: [1, 1, 1],
-                texture: 'data/textures/placeholder.png',
+                texture: 'data/textures/system/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -874,7 +877,7 @@ function DefsLeftPanel() {
                 position: [0, 0.5, 0],
                 rotation: [0, 0, 0],
                 scale: [1, 1, 1],
-                texture: 'data/textures/placeholder.png',
+                texture: 'data/textures/system/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -884,7 +887,7 @@ function DefsLeftPanel() {
                 type: 'billboard',
                 position: [0, 0.5, 0],
                 scale: [1, 1],
-                texture: 'data/textures/placeholder.png',
+                texture: 'data/textures/system/placeholder.png',
                 transparent: true,
                 repeatX: 1,
                 repeatY: 1,
@@ -894,7 +897,7 @@ function DefsLeftPanel() {
                 type: 'sprite',
                 position: [0, 0.5, 0],
                 scale: [1, 1],
-                texture: 'data/textures/placeholder.png',
+                texture: 'data/textures/system/placeholder.png',
                 transparent: true,
                 repeatX: 1,
                 repeatY: 1,
@@ -905,7 +908,7 @@ function DefsLeftPanel() {
                 position: [0, 0, 0],
                 rotation: [-Math.PI / 2, 0, 0],
                 scale: [1, 1],
-                texture: 'data/textures/placeholder.png',
+                texture: 'data/textures/system/placeholder.png',
                 transparent: false,
                 repeatX: 1,
                 repeatY: 1,
@@ -920,6 +923,24 @@ function DefsLeftPanel() {
                 texture: '',
                 repeatX: 1,
                 repeatY: 1,
+            });
+        else if (type === 'npc')
+            selDef.components.push({
+                type: 'npc',
+                position: [0, 0, 0],
+                rotation: [0, 0, 0],
+                scale: [0.001, 0.001, 0.001],
+                model: '',
+                texture: '',
+                idleAnimation: '',
+                walkAnimation: '',
+                runAnimation: '',
+                jumpAnimation: '',
+                walkSpeed: 1.5,
+                runSpeed: 3.5,
+                turnSpeed: 4,
+                walkAnimationSpeed: 1,
+                runAnimationSpeed: 1,
             });
         else if (type === 'collision-box')
             selDef.components.push({
@@ -968,7 +989,7 @@ function DefsLeftPanel() {
                 class="list-add-btn"
                 onClick={() => {
                     const id = generateId();
-                    map.objectDefs.push({ id, name: 'New Object', components: [] });
+                    map.objectDefs.push({ id, name: 'New Object', components: [], scripts: [] });
                     defsSelDefId = id;
                     defsSelCompIdx = -1;
                     defsTransformControls.detach();
@@ -1012,6 +1033,9 @@ function DefsLeftPanel() {
                     </button>
                     <button class="list-add-btn" onClick={() => addComp('fbx')}>
                         + Add FBX Model
+                    </button>
+                    <button class="list-add-btn" onClick={() => addComp('npc')}>
+                        + Add NPC
                     </button>
                     <button class="list-add-btn" onClick={() => addComp('collision-box')}>
                         + Add Collision Box
@@ -1532,6 +1556,135 @@ function MapRightPanel() {
     return null;
 }
 
+function DefinitionBehavior({ def }: { def: ObjectDef }) {
+    def.scripts ??= [];
+    const hasNpcComponent = def.components.some((component) => component.type === 'npc');
+    const addScript = () => {
+        const fi = document.createElement('input');
+        fi.type = 'file';
+        fi.accept = '.js,text/javascript';
+        fi.addEventListener('change', () => {
+            const file = fi.files?.[0];
+            if (!file) return;
+            uploadScript(file)
+                .then((path) => {
+                    def.scripts.push(path);
+                    renderRightPanel();
+                })
+                .catch((e: unknown) => alert(`Upload failed: ${String(e)}`));
+        });
+        fi.click();
+    };
+    return (
+        <>
+            <div class="section-title">Behavior</div>
+            {def.scripts.map((script, i) => (
+                <div class="field" key={`${script}-${i}`}>
+                    <label>{`Script ${i + 1}`}</label>
+                    <div class="texture-row">
+                        <input
+                            type="text"
+                            defaultValue={script}
+                            onChange={(e) => (def.scripts[i] = (e.target as HTMLInputElement).value)}
+                        />
+                        <button
+                            class="tex-upload-btn"
+                            title="Remove script"
+                            onClick={() => {
+                                def.scripts.splice(i, 1);
+                                renderRightPanel();
+                            }}
+                        >
+                            &times;
+                        </button>
+                    </div>
+                </div>
+            ))}
+            <button class="action-btn" onClick={addScript}>
+                + Add Script
+            </button>
+            <div class="field">
+                <label>
+                    <input
+                        type="checkbox"
+                        checked={def.player ?? false}
+                        disabled={!hasNpcComponent}
+                        onChange={(e) => {
+                            const checked = (e.target as HTMLInputElement).checked;
+                            if (checked) for (const candidate of map.objectDefs) candidate.player = false;
+                            def.player = checked;
+                            renderRightPanel();
+                        }}
+                    />
+                    Player character
+                </label>
+            </div>
+            <div class="field">
+                <label>
+                    <input
+                        type="checkbox"
+                        checked={def.holdable !== undefined}
+                        onChange={(e) => {
+                            def.holdable = (e.target as HTMLInputElement).checked
+                                ? {
+                                      type: 'gun',
+                                      bone: 'mixamorigRightHand',
+                                      position: [0, 0, 0],
+                                      rotation: [0, 0, 0],
+                                      scale: [1, 1, 1],
+                                      muzzlePosition: [0.25, 0, 0],
+                                      gun: {
+                                          cooldown: 0.4,
+                                          projectileSpeed: 45,
+                                          projectileLifetime: 3,
+                                          projectileRadius: 0.045,
+                                          projectileLength: 0.22,
+                                      },
+                                  }
+                                : undefined;
+                            renderRightPanel();
+                        }}
+                    />
+                    Holdable gun
+                </label>
+            </div>
+            {def.holdable && (
+                <>
+                    <div class="field">
+                        <label>Hand Bone</label>
+                        <input
+                            type="text"
+                            defaultValue={def.holdable.bone}
+                            onChange={(e) => (def.holdable!.bone = (e.target as HTMLInputElement).value)}
+                        />
+                    </div>
+                    <Vec3Field label="Held Position" vals={def.holdable.position} onChange={(i, v) => (def.holdable!.position[i] = v)} />
+                    <Vec3Field label="Held Rotation" vals={def.holdable.rotation} onChange={(i, v) => (def.holdable!.rotation[i] = v)} />
+                    <Vec3Field label="Held Scale" vals={def.holdable.scale} onChange={(i, v) => (def.holdable!.scale[i] = Math.max(0.0001, v))} />
+                    <Vec3Field label="Muzzle Position" vals={def.holdable.muzzlePosition} onChange={(i, v) => (def.holdable!.muzzlePosition[i] = v)} />
+                    {([
+                        ['Cooldown', 'cooldown', 0.05],
+                        ['Projectile Speed', 'projectileSpeed', 0.1],
+                        ['Projectile Lifetime', 'projectileLifetime', 0.1],
+                        ['Projectile Radius', 'projectileRadius', 0.001],
+                        ['Projectile Length', 'projectileLength', 0.001],
+                    ] as const).map(([label, key, min]) => (
+                        <div class="field" key={key}>
+                            <label>{label}</label>
+                            <input
+                                type="number"
+                                step="0.01"
+                                defaultValue={def.holdable!.gun[key]}
+                                onInput={(e) => (def.holdable!.gun[key] = Math.max(min, parseFloat((e.target as HTMLInputElement).value) || 0))}
+                            />
+                        </div>
+                    ))}
+                </>
+            )}
+        </>
+    );
+}
+
 function DefsRightPanel() {
     if (!defsSelDefId) return <div class="empty-msg">Select a definition</div>;
     const def = map.objectDefs.find((d) => d.id === defsSelDefId);
@@ -1541,7 +1694,7 @@ function DefsRightPanel() {
     const comp = hasComp ? def.components[defsSelCompIdx]! : null;
 
     const has3Size =
-        comp && (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx');
+        comp && (comp.type === 'cube' || comp.type === 'cylinder' || comp.type === 'sphere' || comp.type === 'fbx' || comp.type === 'npc');
     const has2Size = comp && (comp.type === 'plane' || comp.type === 'billboard' || comp.type === 'sprite');
     const hasRot =
         comp &&
@@ -1550,6 +1703,7 @@ function DefsRightPanel() {
             comp.type === 'sphere' ||
             comp.type === 'plane' ||
             comp.type === 'fbx' ||
+            comp.type === 'npc' ||
             comp.type === 'collision-box');
     const isCollision =
         comp &&
@@ -1572,6 +1726,7 @@ function DefsRightPanel() {
                     }}
                 />
             </div>
+            <DefinitionBehavior def={def} />
             <button
                 class="action-btn danger"
                 onClick={() => {
@@ -1618,14 +1773,11 @@ function DefsRightPanel() {
                                     comp.type === 'collision-box' ||
                                     comp.type === 'collision-sphere' ||
                                     comp.type === 'collision-capsule';
-                                const tex = isColSrc
-                                    ? 'data/textures/placeholder.png'
-                                    : comp.type !== 'fbx'
-                                      ? comp.texture
-                                      : 'data/textures/placeholder.png';
-                                const transp = isColSrc ? false : comp.type !== 'fbx' ? comp.transparent : false;
-                                const repX = isColSrc ? 1 : comp.repeatX;
-                                const repY = isColSrc ? 1 : comp.repeatY;
+                                const isModelSrc = comp.type === 'fbx' || comp.type === 'npc';
+                                const tex = isColSrc ? 'data/textures/system/placeholder.png' : comp.texture;
+                                const transp = isColSrc || isModelSrc ? false : comp.transparent;
+                                const repX = isColSrc || comp.type === 'npc' ? 1 : comp.repeatX;
+                                const repY = isColSrc || comp.type === 'npc' ? 1 : comp.repeatY;
                                 if (
                                     v === 'collision-box' ||
                                     v === 'collision-sphere' ||
@@ -1730,6 +1882,24 @@ function DefsRightPanel() {
                                         repeatX: repX,
                                         repeatY: repY,
                                     };
+                                else if (v === 'npc')
+                                    def.components[defsSelCompIdx] = {
+                                        type: 'npc',
+                                        position: comp.position,
+                                        rotation: rot3,
+                                        scale: sc3,
+                                        model: '',
+                                        texture: tex,
+                                        idleAnimation: '',
+                                        walkAnimation: '',
+                                        runAnimation: '',
+                                        jumpAnimation: '',
+                                        walkSpeed: 1.5,
+                                        runSpeed: 3.5,
+                                        turnSpeed: 4,
+                                        walkAnimationSpeed: 1,
+                                        runAnimationSpeed: 1,
+                                    };
                                 else
                                     def.components[defsSelCompIdx] = {
                                         type: 'billboard',
@@ -1752,6 +1922,7 @@ function DefsRightPanel() {
                                 'sprite',
                                 'plane',
                                 'fbx',
+                                'npc',
                                 'collision-box',
                                 'collision-sphere',
                                 'collision-capsule',
@@ -1774,10 +1945,10 @@ function DefsRightPanel() {
                         <Vec3Field
                             label="Scale"
                             vals={
-                                (comp as CubeComponent | CylinderComponent | SphereComponent | FbxModelComponent).scale
+                                (comp as CubeComponent | CylinderComponent | SphereComponent | FbxModelComponent | NpcComponent).scale
                             }
                             onChange={(i, v) => {
-                                const minSc = comp.type === 'fbx' ? 0.0001 : 0.01;
+                                const minSc = comp.type === 'fbx' || comp.type === 'npc' ? 0.0001 : 0.01;
                                 (comp as CubeComponent).scale[i] = Math.max(minSc, v);
                                 const mesh = getDefsCompMesh();
                                 if (mesh) mesh.scale.setComponent(i, Math.max(minSc, v));
@@ -1808,6 +1979,7 @@ function DefsRightPanel() {
                                         | SphereComponent
                                         | PlaneComponent
                                         | FbxModelComponent
+                                        | NpcComponent
                                         | CollisionBoxComponent
                                 ).rotation
                             }
@@ -1872,6 +2044,20 @@ function DefsRightPanel() {
                                 </div>
                             )}
                         </>
+                    ) : comp.type === 'npc' ? (
+                        <>
+                            <ModelField label="Model" value={comp.model} onChange={(v) => { comp.model = v; rebuildDefObjects(def); }} />
+                            <TextureField label="Texture Override" value={comp.texture} onChange={(v) => { comp.texture = v; rebuildDefObjects(def); }} />
+                            <ModelField label="Idle Animation" value={comp.idleAnimation} onChange={(v) => { comp.idleAnimation = v; rebuildDefObjects(def); }} />
+                            <ModelField label="Walk Animation" value={comp.walkAnimation} onChange={(v) => { comp.walkAnimation = v; rebuildDefObjects(def); }} />
+                            <ModelField label="Run Animation" value={comp.runAnimation} onChange={(v) => { comp.runAnimation = v; rebuildDefObjects(def); }} />
+                            <ModelField label="Jump Animation" value={comp.jumpAnimation} onChange={(v) => { comp.jumpAnimation = v; rebuildDefObjects(def); }} />
+                            <div class="field"><label>Walk Speed</label><input type="number" step="0.1" defaultValue={comp.walkSpeed} onInput={(e) => (comp.walkSpeed = Math.max(0.1, parseFloat((e.target as HTMLInputElement).value) || 0))} /></div>
+                            <div class="field"><label>Run Speed</label><input type="number" step="0.1" defaultValue={comp.runSpeed} onInput={(e) => (comp.runSpeed = Math.max(0.1, parseFloat((e.target as HTMLInputElement).value) || 0))} /></div>
+                            <div class="field"><label>Turn Speed (rad/s)</label><input type="number" step="0.1" defaultValue={comp.turnSpeed} onInput={(e) => (comp.turnSpeed = Math.max(0.1, parseFloat((e.target as HTMLInputElement).value) || 0))} /></div>
+                            <div class="field"><label>Walk Animation Rate</label><input type="number" step="0.1" defaultValue={comp.walkAnimationSpeed} onInput={(e) => (comp.walkAnimationSpeed = Math.max(0.1, parseFloat((e.target as HTMLInputElement).value) || 0))} /></div>
+                            <div class="field"><label>Run Animation Rate</label><input type="number" step="0.1" defaultValue={comp.runAnimationSpeed} onInput={(e) => (comp.runAnimationSpeed = Math.max(0.1, parseFloat((e.target as HTMLInputElement).value) || 0))} /></div>
+                        </>
                     ) : comp.type === 'fbx' ? (
                         <>
                             <ModelField
@@ -1916,7 +2102,7 @@ function DefsRightPanel() {
                             </div>
                         </>
                     )}
-                    {!isCollision && (
+                    {!isCollision && comp.type !== 'npc' && (
                     <div class="field">
                         <label>Repeat X</label>
                         <input
@@ -1930,7 +2116,7 @@ function DefsRightPanel() {
                         />
                     </div>
                     )}
-                    {!isCollision && (
+                    {!isCollision && comp.type !== 'npc' && (
                     <div class="field">
                         <label>Repeat Y</label>
                         <input
@@ -1948,6 +2134,7 @@ function DefsRightPanel() {
                         class="action-btn danger"
                         onClick={() => {
                             def.components.splice(defsSelCompIdx, 1);
+                            if (!def.components.some((component) => component.type === 'npc')) def.player = false;
                             const newIdx = Math.min(defsSelCompIdx, def.components.length - 1);
                             rebuildDefObjects(def);
                             selectDefsComp(newIdx);
@@ -2492,7 +2679,7 @@ function setupToolbarEvents(): void {
 
     $('btn-add-def').addEventListener('click', () => {
         const id = generateId();
-        map.objectDefs.push({ id, name: 'New Object', components: [] });
+        map.objectDefs.push({ id, name: 'New Object', components: [], scripts: [] });
         defsSelDefId = id;
         defsSelCompIdx = -1;
         defsTransformControls.detach();
@@ -2519,7 +2706,7 @@ function setupToolbarEvents(): void {
             position: [0, 0.5, 0],
             rotation: [0, 0, 0],
             scale: [1, 1, 1],
-            texture: 'data/textures/placeholder.png',
+            texture: 'data/textures/system/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2535,7 +2722,7 @@ function setupToolbarEvents(): void {
             position: [0, 0.5, 0],
             rotation: [0, 0, 0],
             scale: [1, 1, 1],
-            texture: 'data/textures/placeholder.png',
+            texture: 'data/textures/system/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2551,7 +2738,7 @@ function setupToolbarEvents(): void {
             position: [0, 0.5, 0],
             rotation: [0, 0, 0],
             scale: [1, 1, 1],
-            texture: 'data/textures/placeholder.png',
+            texture: 'data/textures/system/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2566,7 +2753,7 @@ function setupToolbarEvents(): void {
             type: 'billboard',
             position: [0, 0.5, 0],
             scale: [1, 1],
-            texture: 'data/textures/placeholder.png',
+            texture: 'data/textures/system/placeholder.png',
             transparent: true,
             repeatX: 1,
             repeatY: 1,
@@ -2581,7 +2768,7 @@ function setupToolbarEvents(): void {
             type: 'sprite',
             position: [0, 0.5, 0],
             scale: [1, 1],
-            texture: 'data/textures/placeholder.png',
+            texture: 'data/textures/system/placeholder.png',
             transparent: true,
             repeatX: 1,
             repeatY: 1,
@@ -2597,7 +2784,7 @@ function setupToolbarEvents(): void {
             position: [0, 0, 0],
             rotation: [-Math.PI / 2, 0, 0],
             scale: [1, 1],
-            texture: 'data/textures/placeholder.png',
+            texture: 'data/textures/system/placeholder.png',
             transparent: false,
             repeatX: 1,
             repeatY: 1,
@@ -2625,6 +2812,7 @@ function setupToolbarEvents(): void {
         const def = map.objectDefs.find((d) => d.id === defsSelDefId);
         if (!def || defsSelCompIdx < 0) return;
         def.components.splice(defsSelCompIdx, 1);
+        if (!def.components.some((component) => component.type === 'npc')) def.player = false;
         const newIdx = Math.min(defsSelCompIdx, def.components.length - 1);
         rebuildDefObjects(def);
         selectDefsComp(newIdx);

@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { fbxLoader } from './fbx.ts';
+import type { NpcComponent } from './types.ts';
 
 export type AnimationState = 'idle' | 'walk' | 'run' | 'jump';
 
@@ -19,7 +20,6 @@ export interface CharacterController {
 }
 
 const FADE_DURATION = 0.2;
-const CHARACTER_SCALE = 0.00095;
 const CHARACTER_Y_OFFSET = -0.15;
 
 // Remove position and scale tracks - prevents Mixamo root motion from fighting our manual
@@ -29,21 +29,22 @@ function removePositionTracks(clip: THREE.AnimationClip): THREE.AnimationClip {
     return clip;
 }
 
-export async function loadCharacter(): Promise<CharacterController> {
+export async function loadCharacter(config: NpcComponent): Promise<CharacterController> {
     const texLoader = new THREE.TextureLoader();
 
     const [characterFbx, texture, idleFbx, walkFbx, runFbx, jumpFbx] = await Promise.all([
-        fbxLoader.loadAsync('data/characters/Cowboy.fbx'),
-        texLoader.loadAsync('data/characters/Cowboy.png'),
-        fbxLoader.loadAsync('data/characters/Idle.fbx'),
-        fbxLoader.loadAsync('data/characters/Walking.fbx'),
-        fbxLoader.loadAsync('data/characters/Running.fbx'),
-        fbxLoader.loadAsync('data/characters/JumpingUp.fbx'),
+        fbxLoader.loadAsync(config.model),
+        config.texture ? texLoader.loadAsync(config.texture) : Promise.resolve(null),
+        fbxLoader.loadAsync(config.idleAnimation),
+        fbxLoader.loadAsync(config.walkAnimation),
+        fbxLoader.loadAsync(config.runAnimation),
+        fbxLoader.loadAsync(config.jumpAnimation),
     ]);
 
-    texture.colorSpace = THREE.SRGBColorSpace;
+    if (texture) texture.colorSpace = THREE.SRGBColorSpace;
 
-    characterFbx.scale.setScalar(CHARACTER_SCALE);
+    characterFbx.scale.fromArray(config.scale);
+    characterFbx.rotation.fromArray(config.rotation);
 
     characterFbx.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.SkinnedMesh) {
@@ -52,14 +53,14 @@ export async function loadCharacter(): Promise<CharacterController> {
             obj.frustumCulled = false; // bone transforms extend beyond bind-pose bounding sphere
             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
             for (const mat of mats) {
-                if (
+                if (texture && (
                     mat instanceof THREE.MeshLambertMaterial ||
                     mat instanceof THREE.MeshPhongMaterial ||
                     mat instanceof THREE.MeshStandardMaterial
-                ) {
+                )) {
                     mat.map = texture;
                     mat.needsUpdate = true;
-                } else {
+                } else if (texture) {
                     obj.material = new THREE.MeshLambertMaterial({ map: texture });
                 }
             }
@@ -69,7 +70,11 @@ export async function loadCharacter(): Promise<CharacterController> {
     // Compute bounding box after scale and lift so feet sit exactly at y=0
     characterFbx.updateWorldMatrix(true, true);
     const bbox = new THREE.Box3().setFromObject(characterFbx);
-    characterFbx.position.y -= bbox.min.y + CHARACTER_Y_OFFSET;
+    characterFbx.position.set(
+        config.position[0],
+        config.position[1] - bbox.min.y - CHARACTER_Y_OFFSET,
+        config.position[2],
+    );
 
     const mixer = new THREE.AnimationMixer(characterFbx);
 
@@ -119,7 +124,13 @@ export async function loadCharacter(): Promise<CharacterController> {
                         ? runAction
                         : jumpAction;
             // For jump: set timeScale so the clip reaches its end exactly at the arc peak
-            const timeScale = state === 'jump' && jumpHalfTime ? jumpAction.getClip().duration / jumpHalfTime : 1;
+            const timeScale = state === 'jump' && jumpHalfTime
+                ? jumpAction.getClip().duration / jumpHalfTime
+                : state === 'walk'
+                  ? config.walkAnimationSpeed
+                  : state === 'run'
+                    ? config.runAnimationSpeed
+                    : 1;
             targetAction.reset().setEffectiveTimeScale(timeScale).setEffectiveWeight(1).play();
             currentAction.crossFadeTo(targetAction, FADE_DURATION, true);
             currentAction = targetAction;

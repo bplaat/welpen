@@ -16,6 +16,31 @@ message ObjectDef {
   bytes id = 1;
   string name = 2;
   repeated Component components = 3;
+  repeated string scripts = 4;
+  HoldableItem holdable = 5;
+  bool player = 6;
+}
+
+message HoldableItem {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    GUN = 1;
+  }
+  Type type = 1;
+  string bone = 2;
+  Vec3 position = 3;
+  Vec3 rotation = 4;
+  Vec3 scale = 5;
+  Vec3 muzzle_position = 6;
+  GunConfig gun = 7;
+}
+
+message GunConfig {
+  float cooldown = 1;
+  float projectile_speed = 2;
+  float projectile_lifetime = 3;
+  float projectile_radius = 4;
+  float projectile_length = 5;
 }
 
 message Component {
@@ -30,7 +55,25 @@ message Component {
     CollisionBoxComponent collision_box = 8;
     CollisionSphereComponent collision_sphere = 9;
     CollisionCapsuleComponent collision_capsule = 10;
+    NpcComponent npc = 11;
   }
+}
+
+message NpcComponent {
+  Vec3 position = 1;
+  Vec3 rotation = 2;
+  Vec3 scale = 3;
+  string model = 4;
+  string texture = 5;
+  string idle_animation = 6;
+  string walk_animation = 7;
+  string run_animation = 8;
+  float walk_speed = 9;
+  float run_speed = 10;
+  float turn_speed = 11;
+  float walk_animation_speed = 12;
+  float run_animation_speed = 13;
+  string jump_animation = 14;
 }
 
 message CubeComponent {

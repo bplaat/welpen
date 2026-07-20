@@ -14,9 +14,11 @@ import type {
     SphereComponent,
     SpriteComponent,
     FbxModelComponent,
+    NpcComponent,
     CollisionBoxComponent,
     CollisionSphereComponent,
     CollisionCapsuleComponent,
+    HoldableItem,
     ObjectDef,
     ObjectInstance,
     TerrainLayer,
@@ -35,9 +37,11 @@ import {
     type Component as ProtoComponent,
     type ObjectDef as ProtoObjectDef,
     type FbxModelComponent as ProtoFbxModelComponent,
+    type NpcComponent as ProtoNpcComponent,
     type CollisionBoxComponent as ProtoCollisionBoxComponent,
     type CollisionSphereComponent as ProtoCollisionSphereComponent,
     type CollisionCapsuleComponent as ProtoCollisionCapsuleComponent,
+    HoldableItem_Type,
 } from '../src-gen/objdefs.ts';
 import { type Vec2, type Vec3 } from '../src-gen/common.ts';
 
@@ -182,6 +186,25 @@ function protoToComponent(c: ProtoComponent): Component {
             repeatY: c.fbxModel.repeatY || 1,
         } satisfies FbxModelComponent;
     }
+    if (c.npc) {
+        return {
+            type: 'npc',
+            position: v3(c.npc.position),
+            rotation: v3(c.npc.rotation),
+            scale: v3(c.npc.scale),
+            model: c.npc.model,
+            texture: c.npc.texture,
+            idleAnimation: c.npc.idleAnimation,
+            walkAnimation: c.npc.walkAnimation,
+            runAnimation: c.npc.runAnimation,
+            jumpAnimation: c.npc.jumpAnimation,
+            walkSpeed: c.npc.walkSpeed || 1.5,
+            runSpeed: c.npc.runSpeed || 3.5,
+            turnSpeed: c.npc.turnSpeed || 4,
+            walkAnimationSpeed: c.npc.walkAnimationSpeed || 1,
+            runAnimationSpeed: c.npc.runAnimationSpeed || 1,
+        } satisfies NpcComponent;
+    }
     if (c.collisionBox) {
         return {
             type: 'collision-box',
@@ -298,6 +321,26 @@ function componentToProto(c: Component): ProtoComponent {
             } satisfies ProtoFbxModelComponent,
         };
     }
+    if (c.type === 'npc') {
+        return {
+            npc: {
+                position: toV3(c.position),
+                rotation: toV3(c.rotation),
+                scale: toV3(c.scale),
+                model: c.model,
+                texture: c.texture,
+                idleAnimation: c.idleAnimation,
+                walkAnimation: c.walkAnimation,
+                runAnimation: c.runAnimation,
+                jumpAnimation: c.jumpAnimation,
+                walkSpeed: c.walkSpeed,
+                runSpeed: c.runSpeed,
+                turnSpeed: c.turnSpeed,
+                walkAnimationSpeed: c.walkAnimationSpeed,
+                runAnimationSpeed: c.runAnimationSpeed,
+            } satisfies ProtoNpcComponent,
+        };
+    }
     if (c.type === 'collision-box') {
         return {
             collisionBox: {
@@ -327,11 +370,58 @@ function componentToProto(c: Component): ProtoComponent {
 // ---- Entity conversion ----
 
 function protoToDef(d: ProtoObjectDef): ObjectDef {
-    return { id: bytesToUuid(d.id), name: d.name || undefined, components: d.components.map(protoToComponent) };
+    const def: ObjectDef = {
+        id: bytesToUuid(d.id),
+        name: d.name || undefined,
+        components: d.components.map(protoToComponent),
+        scripts: d.scripts,
+        player: d.player || undefined,
+    };
+    if (d.holdable?.type === HoldableItem_Type.GUN) {
+        def.holdable = {
+            type: 'gun',
+            bone: d.holdable.bone || 'mixamorigRightHand',
+            position: v3(d.holdable.position),
+            rotation: v3(d.holdable.rotation),
+            scale: d.holdable.scale ? v3(d.holdable.scale) : [1, 1, 1],
+            muzzlePosition: v3(d.holdable.muzzlePosition),
+            gun: {
+                cooldown: d.holdable.gun?.cooldown || 0.4,
+                projectileSpeed: d.holdable.gun?.projectileSpeed || 45,
+                projectileLifetime: d.holdable.gun?.projectileLifetime || 3,
+                projectileRadius: d.holdable.gun?.projectileRadius || 0.045,
+                projectileLength: d.holdable.gun?.projectileLength || 0.22,
+            },
+        } satisfies HoldableItem;
+    }
+    return def;
 }
 
 function defToProto(d: ObjectDef): ProtoObjectDef {
-    return { id: uuidToBytes(d.id), name: d.name ?? '', components: d.components.map(componentToProto) };
+    return {
+        id: uuidToBytes(d.id),
+        name: d.name ?? '',
+        components: d.components.map(componentToProto),
+        scripts: d.scripts,
+        player: d.player ?? false,
+        holdable: d.holdable
+            ? {
+                  type: HoldableItem_Type.GUN,
+                  bone: d.holdable.bone,
+                  position: toV3(d.holdable.position),
+                  rotation: toV3(d.holdable.rotation),
+                  scale: toV3(d.holdable.scale),
+                  muzzlePosition: toV3(d.holdable.muzzlePosition),
+                  gun: {
+                      cooldown: d.holdable.gun.cooldown,
+                      projectileSpeed: d.holdable.gun.projectileSpeed,
+                      projectileLifetime: d.holdable.gun.projectileLifetime,
+                      projectileRadius: d.holdable.gun.projectileRadius,
+                      projectileLength: d.holdable.gun.projectileLength,
+                  },
+              }
+            : undefined,
+    };
 }
 
 function protoToInstance(o: ProtoObjectInstance): ObjectInstance {
@@ -502,13 +592,19 @@ export async function saveMap(map: GameMap): Promise<void> {
 }
 
 export async function uploadTexture(file: File): Promise<string> {
-    const destPath = `data/textures/${file.name}`;
+    const destPath = `data/textures/custom/${file.name}`;
     await writeFileBin(destPath, new Uint8Array(await file.arrayBuffer()));
     return destPath;
 }
 
 export async function uploadModel(file: File): Promise<string> {
-    const destPath = `data/models/${file.name}`;
+    const destPath = `data/models/custom/${file.name}`;
+    await writeFileBin(destPath, new Uint8Array(await file.arrayBuffer()));
+    return destPath;
+}
+
+export async function uploadScript(file: File): Promise<string> {
+    const destPath = `data/scripts/${file.name}`;
     await writeFileBin(destPath, new Uint8Array(await file.arrayBuffer()));
     return destPath;
 }
