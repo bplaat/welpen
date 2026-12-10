@@ -138,7 +138,7 @@ export class Building extends Ent {
     rally: { x: number; y: number; ent?: Ent } | null = null;
     garrison: Unit[] = [];
     food = 0; // farms
-    farmer: Unit | null = null;
+    farmers: Unit[] = []; // villagers working this farm, at most FARM_CREW
     cd = 0;
     burn = 0;
     wonderTime = 0;

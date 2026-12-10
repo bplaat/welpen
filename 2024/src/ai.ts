@@ -4,20 +4,42 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { BLDS, BldKind, CIVS, Cost, Res, RES, TECHS, TILE, UNITS, UnitKind } from './defs';
+import { BLDS, BldKind, CIVS, Cost, FARM_CREW, Res, RES, TECHS, TILE, UNITS, UnitKind } from './defs';
 import { Building, Ent, Resource, Unit } from './entities';
 import { WILD, World } from './world';
 import { dist } from './util';
 
 const RATIOS: Record<Res, number>[] = [
     { food: 0.58, wood: 0.42, gold: 0, stone: 0 },
-    { food: 0.45, wood: 0.33, gold: 0.17, stone: 0.05 },
-    { food: 0.4, wood: 0.25, gold: 0.27, stone: 0.08 },
-    { food: 0.36, wood: 0.24, gold: 0.3, stone: 0.1 },
+    { food: 0.43, wood: 0.38, gold: 0.15, stone: 0.04 },
+    { food: 0.38, wood: 0.34, gold: 0.21, stone: 0.07 },
+    { food: 0.36, wood: 0.3, gold: 0.25, stone: 0.09 },
 ];
 type Pt = { x: number; y: number };
 const NO_WALLS = new Set(['arena', 'fortress', 'nomad']); // already walled, or no fixed home
 const AGE_TECH = ['feudal', 'castle', 'imperial'];
+
+// Play styles, one per AI and game. Rushers age up early and strike first on a small economy; boomers fill
+// their population room with villagers, settle new towns and trade before they fight; turtles wall in
+// behind towers and come out late with big waves. Difficulty decides how well the style is played.
+export type Style = 'rush' | 'boom' | 'turtle';
+const STYLES: Record<
+    Style,
+    {
+        name: string;
+        age: number;
+        vils: number;
+        first: number;
+        wave: number;
+        towers: number;
+        towns: number;
+        raid: number;
+    }
+> = {
+    rush: { name: 'Rusher', age: -2, vils: -8, first: 0.7, wave: -1, towers: 0, towns: 0, raid: 0.6 },
+    boom: { name: 'Boomer', age: 2, vils: 18, first: 1.4, wave: 2, towers: 1, towns: 2, raid: 1 },
+    turtle: { name: 'Turtle', age: 0, vils: 6, first: 1.7, wave: 3, towers: 4, towns: 1, raid: 1.5 },
+};
 const TECH_ORDER = [
     'gillnets',
     'careening',
@@ -84,13 +106,17 @@ export class AI {
     private rescoutT = 300;
     private scouted = false;
     private teamT = 30;
+    private vilCap = 30; // villagers it aims for, from the last think
+    private scared = false; // its base was overrun once: it walls in from then on
     // difficulty: 0 easy, 1 normal, 2 hard
+    private style: Style;
     constructor(
         private w: World,
-        private id: number,
+        readonly id: number,
         private diff: number,
     ) {
         const s = w.starts[id];
+        this.style = (['rush', 'boom', 'turtle'] as Style[])[Math.abs(w.cfg.seed + id * 7) % 3];
         this.home = { x: (s.tx + 2) * TILE, y: (s.ty + 2) * TILE };
         this.isle = w.map.compAt(this.home.x, this.home.y);
         // A small gather edge on Hard; the rest of its strength is play (micro, raids, walls).
@@ -99,6 +125,25 @@ export class AI {
 
     private get p() {
         return this.w.players[this.id];
+    }
+
+    // Saves from before play styles boom.
+    private get st() {
+        return STYLES[this.style ?? 'boom'];
+    }
+
+    get styleName() {
+        return this.st.name;
+    }
+
+    // A fixed roll in 0..1 per AI, game and question k, so each game plays out a little differently.
+    private roll(k: number) {
+        return (Math.abs(Math.imul(this.w.cfg.seed ^ Math.imul(this.id, 0x9e3779b1), k * 40503 + 1)) % 1000) / 1000;
+    }
+
+    // The arm this AI likes best: it gets extra buildings to train from.
+    private get fav(): BldKind {
+        return (['barracks', 'archery_range', 'stable'] as BldKind[])[Math.floor(this.roll(1) * 3)];
     }
 
     update(dt: number) {
@@ -135,18 +180,67 @@ export class AI {
         const built = (k: BldKind) => blds.some((b) => b.type === k && b.built);
         const next = AGE_TECH[p.age];
         const ageing = blds.some((b) => b.queue.some((q) => q.tech && TECHS[q.tech].ageUp));
-        const ageVils = [17, 23, 28][p.age] - this.diff;
+        const ageVils = [14, 19, 24][p.age] - this.diff + this.st.age;
         const wantAge = !!next && vils.length >= ageVils && !ageing;
-        const reserve: Cost = wantAge ? TECHS[next].cost : {};
+        // A new town is saved for like an age-up: other spending waits until both are paid for.
+        const towns = blds.filter((b) => b.type === 'town_center');
+        const wantTown =
+            this.diff > 0 &&
+            p.age >= 2 &&
+            !this.overseas &&
+            vils.length >= 26 &&
+            towns.length < 1 + Math.min(this.st.towns, this.diff) &&
+            towns.every((b) => b.built);
+        // Overseas, troops waiting at home need boats before more troops.
+        const wantBoat =
+            this.overseas &&
+            p.age >= 1 &&
+            army.length >= 3 &&
+            this.landArmy(blds) &&
+            blds.some((b) => b.type === 'dock' && b.built) &&
+            mine.filter((u) => u.type === 'transport_ship').length < this.boats();
+        const reserve: Cost = {};
+        for (const c of [
+            wantAge ? TECHS[next].cost : {},
+            wantTown ? BLDS.town_center.cost : {},
+            wantBoat ? UNITS.transport_ship.cost : {},
+        ])
+            for (const r of RES) reserve[r] = (reserve[r] ?? 0) + (c[r] ?? 0);
         const spare = (c: Cost) => RES.every((r) => !c[r] || p.res[r] - (reserve[r] ?? 0) >= c[r]!);
 
         // Age up.
         if (wantAge && tc && !tc.queue.length && w.afford(p, TECHS[next].cost)) w.research(tc, next);
 
-        // Villagers.
-        const maxVils = [22, 32, 42][this.diff] + p.age * 3;
-        if (tc && vils.length < maxVils && tc.queue.length < 2 && !ageing && w.afford(p, UNITS.villager.cost))
-            w.train(tc, 'villager');
+        // Villagers, from every town while there is room: each town adds to what the economy can use.
+        const settled = towns.filter((b) => b.built);
+        // Scaled to the game's population limit (200 by default), so larger limits mean larger economies.
+        const maxVils = (this.vilCap = Math.round(
+            (Math.max(
+                12,
+                [25, 40, 50][this.diff] +
+                    p.age * 5 +
+                    this.st.vils +
+                    (settled.length - 1) * 8 +
+                    Math.round(this.roll(3) * 8) -
+                    4,
+            ) *
+                p.popLimit) /
+                200,
+        ));
+        // Saving for the next age: villagers keep coming until most of it is there (for Feudal, a few more
+        // villagers at most), then the food goes to the age-up first.
+        const cost = next ? TECHS[next].cost : {},
+            close = RES.every((r) => p.res[r] >= (cost[r] ?? 0) * 0.7);
+        const saving = wantAge && vils.length >= ageVils + 4 && !w.afford(p, cost) && (p.age === 0 || close);
+        for (const t of settled)
+            if (
+                vils.length < maxVils &&
+                t.queue.length < 2 &&
+                !(t === tc && ageing) &&
+                !saving &&
+                w.afford(p, UNITS.villager.cost)
+            )
+                w.train(t, 'villager');
         if (!tc && vils.length && blds.every((b) => b.type !== 'town_center'))
             this.build('town_center', vils, this.home.x, this.home.y, 0, 12);
 
@@ -154,7 +248,8 @@ export class AI {
         const pop = mine.length,
             cap = w.popCap(me);
         const pending = blds.filter((b) => !b.built && b.type === 'house').length;
-        if (cap < 200 && cap - pop <= 3 + p.age * 2 && pending < 1 + (p.age >= 2 ? 1 : 0))
+        const boom = this.style === 'boom' ? 1 : 0; // boomers build houses ahead
+        if (cap < p.popLimit && cap - pop <= 3 + p.age * 3 + boom * 4 && pending < 1 + p.age + boom)
             this.build('house', vils, this.home.x, this.home.y, 4, 12);
 
         this.navy(ships, blds, spare);
@@ -164,7 +259,7 @@ export class AI {
             ['lumber_camp', vils.length >= 5 && !count('lumber_camp')],
             ['mill', vils.length >= 7 && !count('mill')],
             ['mining_camp', vils.length >= 11 && !count('mining_camp')],
-            ['barracks', vils.length >= 13 && !count('barracks')],
+            ['barracks', vils.length >= (this.style === 'rush' ? 9 : 13) && !count('barracks')],
             ['archery_range', p.age >= 1 && !count('archery_range')],
             ['blacksmith', p.age >= 1 && vils.length >= 20 && !count('blacksmith')],
             ['stable', p.age >= 1 && this.diff > 0 && vils.length >= 22 && !count('stable')],
@@ -173,9 +268,16 @@ export class AI {
             ['university', p.age >= 2 && this.diff > 0 && vils.length >= 30 && !count('university')],
             ['castle', p.age >= 2 && this.diff > 0 && !count('castle') && p.res.stone >= 650],
             ['archery_range', p.age >= 2 && count('archery_range') < 2],
+            [this.fav, this.diff > 0 && p.age >= 1 && count(this.fav) < 1 + p.age],
             ['barracks', p.age >= 3 && count('barracks') < 2],
             ['stable', p.age >= 2 && count('stable') < 1 + (this.diff > 1 ? 1 : 0)],
-            ['tower', p.age >= 1 && this.diff > 1 && count('tower') < 2 && p.res.stone > 200],
+            [
+                'tower',
+                p.age >= 1 &&
+                    (this.diff > 1 || (this.diff > 0 && this.st.towers > 1)) &&
+                    count('tower') < 1 + this.st.towers &&
+                    p.res.stone > 200,
+            ],
             ['market', ((p.age >= 2 && this.diff > 0) || (p.age >= 1 && this.overseas)) && !count('market')],
             [
                 'dock',
@@ -191,6 +293,7 @@ export class AI {
         if ((this.campT -= 0.7) <= 0) {
             this.campT = 20;
             this.extendCamps(vils);
+            this.expand(vils, blds, wantTown);
         }
 
         // Farms when wild food runs out.
@@ -207,7 +310,11 @@ export class AI {
         );
         if (
             (!wild || vils.length > 16) &&
-            farms.length < Math.min(farmers + 2, vils.length * RATIOS[p.age].food) &&
+            farms.length <
+                Math.min(
+                    Math.ceil(farmers / FARM_CREW) + 1,
+                    Math.ceil((vils.length * RATIOS[p.age].food) / FARM_CREW),
+                ) &&
             built('mill') &&
             spare(BLDS.farm.cost) &&
             blds.filter((b) => b.type === 'farm' && !b.built).length < 2
@@ -217,7 +324,7 @@ export class AI {
         }
 
         // Assign idle villagers.
-        this.assign(vils);
+        this.assign(vils, reserve);
         this.boar(vils);
 
         // Technologies.
@@ -243,12 +350,12 @@ export class AI {
                 else if (k === 'trebuchet') break;
             }
 
-        this.walls(vils);
+        this.walls(vils, spare);
         this.wonder(vils, blds);
         this.military(army, vils);
         if (this.diff > 0) this.raids(army);
         this.relics(army);
-        this.market(blds);
+        this.market(blds, spare);
         if ((this.teamT -= 0.7) <= 0) {
             this.teamT = 30;
             this.share(blds);
@@ -405,21 +512,33 @@ export class AI {
         if (docks.length) {
             const enemyShips = w.units.filter((u) => u.naval && w.hostile(u.owner, this.id) && u.def.atk > 0).length;
             const fishers = this.fishNear() ? (this.overseas ? 4 + p.age * 2 : 3) : 0;
-            const cap = w.capacity(this.id);
+            // Overseas, the land army wins the game: warships and transports wait for a barracks, range or
+            // stable to train it from, unless enemy warships are about.
+            const land = this.landArmy(blds);
+            const fleet = !this.overseas || land || enemyShips > 0;
             const want: [UnitKind, boolean][] = [
                 ['fishing_ship', n('fishing_ship') < Math.min(2, fishers)],
-                [
-                    'transport_ship',
-                    this.overseas && p.age >= 1 && n('transport_ship') < Math.min(4, Math.ceil(this.waveSize() / cap)),
-                ],
+                ['transport_ship', this.overseas && land && p.age >= 1 && n('transport_ship') < this.boats()],
                 ['fire_ship', p.age >= 2 && n('fire_ship') < Math.min(6, Math.ceil(enemyShips / 2))],
-                ['longboat', p.age >= 2 && (this.overseas || enemyShips > 0) && n('longboat') < [2, 4, 6][this.diff]],
-                ['galley', p.age >= 1 && n('galley') < (this.overseas ? [3, 6, 9][this.diff] : enemyShips ? 4 : 0)],
+                [
+                    'longboat',
+                    fleet && p.age >= 2 && (this.overseas || enemyShips > 0) && n('longboat') < [2, 3, 4][this.diff],
+                ],
+                [
+                    'galley',
+                    fleet && p.age >= 1 && n('galley') < (this.overseas ? [2, 4, 6][this.diff] : enemyShips ? 4 : 0),
+                ],
                 ['fishing_ship', n('fishing_ship') < fishers],
             ];
             for (const d of docks) {
                 if (d.queue.length >= 2) continue;
-                const k = want.find(([k, ok]) => ok && !w.canTrain(d, k) && spare(UNITS[k].cost));
+                // A transport is what the reserve is kept for: it may use it.
+                const k = want.find(
+                    ([k, ok]) =>
+                        ok &&
+                        !w.canTrain(d, k) &&
+                        (k === 'transport_ship' ? w.afford(p, UNITS[k].cost) : spare(UNITS[k].cost)),
+                );
                 if (k) w.train(d, k[0]);
             }
         }
@@ -469,12 +588,29 @@ export class AI {
     }
 
     // Bigger armies in the Imperial Age, so late games end.
+    // The army fills what population the villagers leave: more of it each age, and more on harder levels.
     private armyCap() {
-        return Math.round([20, 45, 80][this.diff] * (this.p.age >= 3 ? 1.5 : 1));
+        const room = this.p.popLimit - (this.vilCap ?? 30);
+        return Math.max(10, Math.round(room * [0.35, 0.75, 1][this.diff] * [0.4, 0.4, 0.7, 1][this.p.age]));
     }
     // Waves grow, but never past what the army cap allows, or the AI would wait forever.
     private waveSize() {
-        return Math.min([5, 8, 11][this.diff] + this.wave * [2, 3, 4][this.diff], Math.round(this.armyCap() * 0.6));
+        return Math.min(
+            Math.max(3, [4, 6, 8][this.diff] + this.st.wave) + this.wave * [2, 3, 4][this.diff],
+            Math.round(this.armyCap() * 0.6),
+        );
+    }
+
+    // Transports needed to carry a wave.
+    private boats() {
+        return Math.min(4, Math.ceil(this.waveSize() / this.w.capacity(this.id)));
+    }
+
+    // A barracks, range or stable to train the land army from.
+    private landArmy(blds: Building[]) {
+        return blds.some(
+            (b) => b.built && (b.type === 'barracks' || b.type === 'archery_range' || b.type === 'stable'),
+        );
     }
 
     // Carry an attack wave across the water.
@@ -527,7 +663,7 @@ export class AI {
         }
     }
 
-    private market(blds: Building[]) {
+    private market(blds: Building[], spare: (c: Cost) => boolean) {
         if (!blds.some((b) => b.type === 'market' && b.built)) return;
         const p = this.p;
         for (const r of ['food', 'wood', 'stone'] as Res[])
@@ -549,23 +685,23 @@ export class AI {
                     this.w.trade(this.id, r, true);
                     return;
                 }
-        this.caravans(blds);
+        this.caravans(blds, spare);
     }
 
-    // Trade carts to the farthest allied market on the same land.
-    private caravans(blds: Building[]) {
+    // Trade carts to the farthest market of our own or an ally on the same land.
+    private caravans(blds: Building[], spare: (c: Cost) => boolean) {
         const w = this.w,
             mk = blds.find((b) => b.type === 'market' && b.built);
         if (!mk || this.diff < 1 || this.p.age < 2) return;
         const isle = w.map.compAt(mk.x, mk.y + (mk.size * TILE) / 2 + TILE);
         let partner: Building | null = null,
-            bd = 40 * TILE;
+            bd = 20 * TILE;
         for (const b of w.blds) {
             if (
                 b.type !== 'market' ||
                 !b.built ||
-                b.owner === this.id ||
-                !w.ally(this.id, b.owner) ||
+                b === mk ||
+                !(b.owner === this.id || w.ally(this.id, b.owner)) ||
                 w.map.compAt(b.x, b.y + (b.size * TILE) / 2 + TILE) !== isle
             )
                 continue;
@@ -577,10 +713,58 @@ export class AI {
         }
         if (!partner) return;
         const carts = w.units.filter((u) => u.owner === this.id && u.type === 'trade_cart');
-        if (carts.length < [0, 5, 8][this.diff] && !mk.queue.length && this.p.res.gold >= 250 && this.p.res.wood >= 250)
+        if (carts.length < [0, 5, 8][this.diff] && !mk.queue.length && spare(UNITS.trade_cart.cost))
             w.train(mk, 'trade_cart');
         const idle = carts.filter((u) => u.order.type === 'idle');
         if (idle.length) w.command(idle, partner, this.id);
+    }
+
+    // Boomers and turtles settle more towns in the Castle Age where wood and gold are, with a market there to trade with.
+    private expand(vils: Unit[], blds: Building[], wantTown: boolean) {
+        const towns = blds.filter((b) => b.type === 'town_center');
+        const far = towns.find((b) => b.built && dist(b.x, b.y, this.home.x, this.home.y) > 14 * TILE);
+        if (far && this.diff > 0 && blds.filter((b) => b.type === 'market').length === 1)
+            this.build('market', vils, far.x, far.y, 3, 10);
+        if (!wantTown || !this.w.afford(this.p, BLDS.town_center.cost)) return;
+        const at = this.site(towns);
+        if (at) this.build('town_center', vils, at.x, at.y, 0, 6);
+    }
+
+    // Where a new town goes: the most wood, gold and stone around, 16 to 34 tiles from home,
+    // away from the towns we have and from enemy buildings we know of.
+    private site(towns: Building[]): Pt | null {
+        const w = this.w,
+            h = this.home,
+            B = 4,
+            m = Math.ceil(w.n / B),
+            score = new Float32Array(m * m);
+        for (const r of w.res) {
+            if (r.dead || r.loose || r.amount <= 0 || r.type === 'fish' || r.type === 'deep_fish') continue;
+            if (!w.known(this.id, r.x, r.y)) continue;
+            score[Math.floor(r.ty / B) * m + Math.floor(r.tx / B)] += r.res === 'wood' ? 1 : 4;
+        }
+        const foes = w.blds.filter((b) => w.hostile(this.id, b.owner) && w.known(this.id, b.x, b.y));
+        let best: Pt | null = null,
+            bs = 12; // only worth it with a fair amount around
+        for (let cy = 1; cy < m - 1; cy++)
+            for (let cx = 1; cx < m - 1; cx++) {
+                const x = (cx + 0.5) * B * TILE,
+                    y = (cy + 0.5) * B * TILE,
+                    d = dist(x, y, h.x, h.y);
+                if (d < 16 * TILE || d > 34 * TILE || w.map.compAt(x, y) !== this.isle) continue;
+                if (
+                    towns.some((t) => dist(t.x, t.y, x, y) < 14 * TILE) ||
+                    foes.some((b) => dist(b.x, b.y, x, y) < 16 * TILE)
+                )
+                    continue;
+                let sc = -d / TILE / 2;
+                for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) sc += score[(cy + dy) * m + cx + dx];
+                if (sc > bs) {
+                    bs = sc;
+                    best = { x, y };
+                }
+            }
+        return best;
     }
 
     private rand() {
@@ -645,7 +829,7 @@ export class AI {
         }
     }
 
-    private assign(vils: Unit[]) {
+    private assign(vils: Unit[], reserve: Cost) {
         const w = this.w,
             p = this.p;
         const by: Record<Res, number> = { food: 0, wood: 0, gold: 0, stone: 0 };
@@ -659,7 +843,9 @@ export class AI {
         by.food += w.units.filter((u) => u.owner === this.id && u.type === 'fishing_ship').length;
         const ratio = RATIOS[p.age];
         // Lean away from resources that are piling up.
-        const gap = (r: Res) => by[r] - ratio[r] * vils.length + Math.min(5, p.res[r] / 300);
+        // Lean toward what the next age still needs.
+        const gap = (r: Res) =>
+            by[r] - ratio[r] * vils.length + Math.min(5, p.res[r] / 300) - (p.res[r] < (reserve[r] ?? 0) ? 3 : 0);
         for (const u of vils) {
             if (busy(u)) continue;
             const need = [...RES].sort((a, b) => gap(a) - gap(b));
@@ -672,7 +858,7 @@ export class AI {
             }
         }
         // Slow rebalance from over-assigned resources.
-        if (this.rand() < 0.08) {
+        if (this.rand() < 0.25) {
             const over = RES.find((r) => gap(r) > 3);
             const under = RES.find((r) => ratio[r] > 0 && gap(r) < -2);
             if (over && under) {
@@ -712,13 +898,9 @@ export class AI {
     private sendGather(u: Unit, r: Res) {
         const w = this.w;
         if (r === 'food') {
-            const farm = w.blds.find(
-                (b) =>
-                    b.owner === this.id &&
-                    b.type === 'farm' &&
-                    (!b.built || !b.farmer || b.farmer.dead || b.farmer.order.target !== b),
-            );
+            const farm = w.blds.find((b) => b.owner === this.id && b.type === 'farm' && (!b.built || w.farmRoom(b, u)));
             if (farm) {
+                if (farm.built) farm.farmers.push(u);
                 w.order(u, { type: farm.built ? 'gather' : 'build', target: farm });
                 return true;
             }
@@ -907,6 +1089,7 @@ export class AI {
             }
             if (tc && !this.belled && militaryThreat - wolves >= 4 && defenders.length < militaryThreat) {
                 w.bell(tc);
+                this.scared = true;
                 this.belled = true;
             }
             // Villagers fight off lone raiders.
@@ -920,7 +1103,7 @@ export class AI {
             for (const b of w.blds) if (b.owner === me && b.garrison.length) w.ungarrison(b);
         }
 
-        const first = [720, 480, 330][this.diff];
+        const first = Math.round([540, 360, 240][this.diff] * this.st.first * (0.85 + this.roll(2) * 0.3));
         const size = this.waveSize();
         const home = army.filter((u) => u.type !== 'monk' || this.attacking);
         if (this.overseas) return this.invade(army, threats.length > 0, first, size);
@@ -960,7 +1143,7 @@ export class AI {
             !this.attacking && !threats.length && w.time > first && home.length >= (joining ? size * 0.6 : size);
         this.siegeWait = ready && !siegeReady ? this.siegeWait + 0.7 : 0;
         const t =
-            ready && (siegeReady || this.siegeWait > 90 || joining)
+            ready && (siegeReady || this.siegeWait > 45 || joining)
                 ? joint
                     ? plan!.target
                     : (this.target(this.home.x, this.home.y, true) ?? this.guess())
@@ -1190,7 +1373,7 @@ export class AI {
         if (riders.length < 3) return;
         const v = this.prey(riders[0]);
         if (!v) return;
-        this.raidT = [0, 240, 150][this.diff];
+        this.raidT = [0, 240, 150][this.diff] * this.st.raid;
         for (const u of riders) u.stance = 'aggressive';
         this.raid = { units: riders, t: 0 };
         for (const u of riders) w.order(u, { type: 'attack', target: v });
@@ -1224,13 +1407,13 @@ export class AI {
         return best;
     }
 
-    // Hard AIs ring their base with a palisade once the economy runs, with gates on the four sides, a few pieces at a time.
-    private walls(vils: Unit[]) {
+    // Turtles, and anyone whose base was overrun, ring the base with a palisade with gates on the four sides, a few pieces at a time.
+    private walls(vils: Unit[], spare: (c: Cost) => boolean) {
         const w = this.w,
             me = this.id,
-            m = w.map,
-            p = this.p;
-        if (this.diff < 2 || vils.length < 16 || NO_WALLS.has(w.cfg.map) || this.overseas) return;
+            m = w.map;
+        const walls = this.diff > 0 && (this.style === 'turtle' || this.scared);
+        if (!walls || vils.length < 16 || NO_WALLS.has(w.cfg.map) || this.overseas) return;
         if (!this.wall) {
             const cx = Math.floor(this.home.x / TILE),
                 cy = Math.floor(this.home.y / TILE),
@@ -1251,7 +1434,7 @@ export class AI {
             this.wall = { tiles, gates };
         }
         const pending = w.blds.filter((b) => b.owner === me && b.def.wall && !b.built).length;
-        if (pending >= 4 || p.res.wood < 45) return;
+        if (pending >= 4 || !spare({ wood: 45 })) return;
         const crew = this.builders(vils, 2, this.home.x, this.home.y);
         let placed = 0;
         while (this.wall.tiles.length && placed < 6) {

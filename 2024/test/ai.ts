@@ -5,8 +5,8 @@
  */
 
 // Headless checks of AI, battle and economy behavior: npm run test:ai
-import { AI } from '../src/ai';
-import { TECHS, TILE, unitCost } from '../src/defs';
+import { AI, Style } from '../src/ai';
+import { FARM_CREW, TECHS, TILE, unitCost } from '../src/defs';
 import { Resource } from '../src/entities';
 import { World } from '../src/world';
 import { dist } from '../src/util';
@@ -16,6 +16,9 @@ const check = (ok: boolean, what: string) => {
     console.log(`${ok ? 'ok' : 'FAILED'}: ${what}`);
     failed ||= !ok;
 };
+// Give an AI a play style instead of the one the game picks.
+const style = (a: AI, s: Style) => ((a as unknown as { style: Style }).style = s);
+
 const world = (seed: number, diffs = [1, 1], map = 'arabia', teams = diffs.map(() => 0)) => {
     const slots = diffs.map((diff, i) => ({
         human: false,
@@ -102,10 +105,11 @@ const run = (w: World, secs: number, each?: (t: number) => void) => {
     );
 }
 
-// 3. A Hard AI walls in early, with gates, and its economy keeps flowing through them.
+// 3. A Turtle AI walls in early, with gates, and its economy keeps flowing through them.
 {
     const w = world(3, [2, 1]),
         ais = w.active().map((p) => new AI(w, p.id, p.diff));
+    style(ais[0], 'turtle');
     // Most villagers working outside the wall at once, checked every 10 s once it is closed.
     let outside = 0;
     const home = w.blds.find((b) => b.owner === 1 && b.type === 'town_center')!;
@@ -129,7 +133,7 @@ const run = (w: World, secs: number, each?: (t: number) => void) => {
     const vils = w.units.filter((u) => u.owner === 1 && u.type === 'villager');
     check(
         walls >= 30 && gates >= 2,
-        `Hard AI walled in: ${walls} palisades, ${gates} gates by ${Math.round(w.time / 60)}m`,
+        `Turtle AI walled in: ${walls} palisades, ${gates} gates by ${Math.round(w.time / 60)}m`,
     );
     check(
         vils.length >= 25 && outside >= 3,
@@ -152,6 +156,30 @@ const run = (w: World, secs: number, each?: (t: number) => void) => {
     check(
         !!nf && nf !== f && p.res.wood === 40 && v.order.target === nf,
         `expired farm reseeded for 60 wood and farmed again (${v.order.type})`,
+    );
+}
+
+// 4b. FARM_CREW villagers to a farm: more sent to it go on to the nearest farm with room.
+{
+    const w = world(9),
+        tc = w.blds.find((b) => b.owner === 1 && b.type === 'town_center')!;
+    const a = w.addBuilding('farm', 1, tc.tx + 5, tc.ty, true),
+        b = w.addBuilding('farm', 1, tc.tx + 5, tc.ty + 3, true);
+    const vils = Array.from({ length: FARM_CREW + 1 }, () => w.spawn('villager', 1, a.x - 2 * TILE, a.y));
+    w.command(vils, a, 1);
+    run(w, 10);
+    const on = (f: typeof a) => vils.filter((v) => v.order.target === f || v.lastRes === f).length;
+    check(
+        on(a) === FARM_CREW && on(b) === 1 && w.farmCrew(a).length === FARM_CREW,
+        `${vils.length} villagers sent to one farm: ${on(a)} farm it, ${on(b)} moved to the next one`,
+    );
+    const late = w.spawn('villager', 1, b.x, b.y + 2 * TILE),
+        more = w.spawn('villager', 1, b.x, b.y + 2 * TILE);
+    w.command([late, more], b, 1);
+    run(w, 5);
+    check(
+        w.farmCrew(b).length === FARM_CREW && w.farmCrew(a).length === FARM_CREW,
+        `full farms take nobody else (${w.farmCrew(a).length} and ${w.farmCrew(b).length})`,
     );
 }
 
@@ -290,6 +318,50 @@ const research = (w: World, owner: number, ...ids: string[]) => {
     );
 }
 
+// 6c. The next tree is the nearest one to walk to, not the nearest in a straight line.
+{
+    const w = empty(26),
+        c = clear(w, 40, 40);
+    for (const r of w.res)
+        if (r.res === 'wood') {
+            r.dead = true;
+            w.map.occ[r.ty * w.n + r.tx] = 0;
+        }
+    // A stone wall 2 tiles east of the villager, a tree just behind it, and another tree in the open 4 tiles west.
+    for (let dy = -6; dy <= 6; dy++) w.addRes(new Resource('stone', c.tx + 2, c.ty + dy));
+    const behind = new Resource('tree', c.tx + 3, c.ty),
+        open = new Resource('tree', c.tx - 4, c.ty);
+    w.addRes(behind);
+    w.addRes(open);
+    const v = w.spawn('villager', 1, c.x, c.y);
+    w.seen[1]?.fill(1); // its side has explored the area
+    run(w, 0.2);
+    const got = w.nearestRes(v, 'wood', v.x, v.y, 12 * TILE);
+    check(
+        got === open,
+        `next tree is the one in the open (${got === behind ? 'behind the wall' : got === open ? 'open' : 'none'})`,
+    );
+}
+
+// 6d. As in AoE2, buildings need others first: a Barracks for the Blacksmith, range and stable, then a
+// Blacksmith for the University, and a Market for the Monastery.
+{
+    const w = empty(27),
+        c = clear(w, 40, 40);
+    w.players[1].age = 3;
+    const chain = [
+        ['barracks', ['blacksmith', 'archery_range', 'stable']],
+        ['blacksmith', ['university', 'siege_workshop']],
+        ['market', ['monastery']],
+    ] as const;
+    const steps = chain.map(([need, kinds], i) => {
+        const before = kinds.map((k) => w.buildReq(1, k));
+        w.addBuilding(need, 1, c.tx + i * 5, c.ty, true);
+        return kinds.every((k) => w.buildReq(1, k) === '') && before.every((r) => r.startsWith('Requires'));
+    });
+    check(steps.every(Boolean), `building chains: ${chain.map(([n, k]) => `${n} -> ${k.join(', ')}`).join('; ')}`);
+}
+
 // 7. High ground: +25% damage down the hill, -25% up it.
 {
     const w = empty(23),
@@ -404,6 +476,7 @@ const research = (w: World, owner: number, ...ids: string[]) => {
 {
     const w = world(26, [1, 1]),
         ais = w.active().map((p) => new AI(w, p.id, p.diff));
+    style(ais[0], 'boom'); // a Rusher stops at fewer villagers
     const etc = w.blds.find((b) => b.owner === 2 && b.type === 'town_center')!;
     const blind = !w.known(1, etc.x, etc.y);
     let found = 0;

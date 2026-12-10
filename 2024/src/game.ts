@@ -389,6 +389,7 @@ export class Game {
         const ps = w.active();
         const rows: [string, (i: number) => string | number][] = [
             ['Civilization', (i) => CIVS[w.players[i].civ].name],
+            ['Play style', (i) => this.ais.find((a) => a.id === i)?.styleName ?? '-'],
             ['Score', (i) => w.score(w.players[i])],
             ['Age reached', (i) => AGES[w.players[i].age]],
             ['Units trained', (i) => w.players[i].stats.trained],

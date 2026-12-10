@@ -255,6 +255,12 @@ for (const want of ['Units', 'Res', 'All']) {
     await page.click('#mm-mode');
     check((await page.textContent('#mm-mode')) === want, `minimap mode button: ${want}`);
 }
+// The buttons beside the minimap do not cover it.
+const covered = await page.evaluate(() => {
+    const m = document.getElementById('minimap').getBoundingClientRect();
+    return ['idle', 'idle-mil', 'mm-mode'].filter((id) => document.getElementById(id).getBoundingClientRect().left < m.right);
+});
+check(!covered.length, `minimap buttons sit beside the minimap ${covered.join(', ')}`);
 
 // A farm that runs dry without wood to reseed it warns the player.
 await page.evaluate(() => {
@@ -272,6 +278,35 @@ await ff(25);
 await page.waitForTimeout(200);
 check((await page.textContent('#notes')).includes('farm ran out'), 'farm warning shown');
 await shot('interface');
+
+// Villagers can build a Market from the Feudal Age once there is a Mill: economic page (Q), then C.
+const needs = await page.evaluate(() => {
+    const g = window.game,
+        w = g.w,
+        v = w.units.find((u) => u.owner === 1 && u.type === 'villager' && !u.garrisoned);
+    w.players[1].age = 1;
+    w.players[1].res.wood = 1000;
+    for (const b of w.blds.filter((b) => b.owner === 1 && b.type === 'mill')) w.kill(b);
+    g.select([v], false);
+    g.page = 'eco';
+    const before = g.hud.buildCard().find((b) => b?.name === 'Market')?.reason;
+    const tc = w.blds.find((b) => b.owner === 1 && b.type === 'town_center');
+    for (let r = 3; r < 20; r++)
+        for (let d = -r; d <= r; d++)
+            if (w.canPlace('mill', tc.tx + d, tc.ty - r, 1)) {
+                w.addBuilding('mill', 1, tc.tx + d, tc.ty - r, true);
+                r = 99;
+                break;
+            }
+    g.page = 'main';
+    return before;
+});
+check(needs === 'Requires a Mill', `the Market needs a Mill first (${needs})`);
+await page.keyboard.press('q');
+await page.keyboard.press('c');
+const placing = await page.evaluate(() => window.game.placing?.kind);
+check(placing === 'market', `villager build menu places a Market (${placing})`);
+await page.keyboard.press('Escape');
 
 // Market: trade carts and tribute to an ally; right-click an ally's market to start trading.
 const mk = await page.evaluate(() => {

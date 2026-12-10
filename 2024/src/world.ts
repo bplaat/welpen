@@ -6,6 +6,7 @@
 
 import {
     BLDS,
+    FARM_CREW,
     BldKind,
     CIVS,
     COLORS,
@@ -23,7 +24,7 @@ import {
 } from './defs';
 import { Building, Decal, Ent, Order, Particle, Projectile, reseed, Resource, Unit } from './entities';
 import { GameMap, generate, T } from './map';
-import { dist, rng, shade } from './util';
+import { dist, Heap, rng, shade } from './util';
 
 export type GameEvent =
     | { type: 'attacked'; owner: number; x: number; y: number }
@@ -231,6 +232,7 @@ export class World {
         this.map.ally = (a, b) => this.ally(a, b);
         // Saves from before hills and trade: flat ground and the standard fees.
         this.map.height ??= new Float32Array(this.n * this.n);
+        for (const b of this.blds) b.farmers ??= []; // saves from when a farm had one farmer
         for (const p of this.players) {
             p.costMod ??= {};
             p.tradeFee ??= 0.3;
@@ -700,8 +702,11 @@ export class World {
             else if (e instanceof Resource && u.type === 'villager' && e.info.rate && e.type !== 'deep_fish')
                 go(u, { type: 'gather', target: e });
             else if (e instanceof Building && e.owner === owner && u.type === 'villager') {
-                if (e.type === 'farm' && e.built) go(u, { type: 'gather', target: e });
-                else if (!e.built || e.hp < this.bMax(e)) go(u, { type: 'build', target: e });
+                if (e.type === 'farm' && e.built) {
+                    const f = this.farmFor(e, u);
+                    if (f) f.farmers.push(u);
+                    go(u, f ? { type: 'gather', target: f } : { type: 'move', x: e.x, y: e.y });
+                } else if (!e.built || e.hp < this.bMax(e)) go(u, { type: 'build', target: e });
                 else if (u.carry && e.def.drop?.includes(u.carry.res)) go(u, { type: 'return', target: e });
                 else if (e.type === 'town_center' || e.type === 'castle') go(u, { type: 'garrison', target: e });
                 else go(u, { type: 'move', x: e.x, y: e.y + (e.size * TILE) / 2 + 12 });
@@ -1704,6 +1709,14 @@ export class World {
             const f = r as Building;
             if (!this.live(f) || f.owner !== u.owner) return this.done(u);
             if (!f.built) return this.order(u, { type: 'build', target: f });
+            // A full farm sends the extra villager on to the nearest one with room.
+            if (!this.farmRoom(f, u)) {
+                const nf = this.farmFor(f, u);
+                if (!nf) return this.done(u);
+                u.order.target = u.lastRes = nf;
+                return;
+            }
+            if (!f.farmers.includes(u)) f.farmers.push(u);
             if (f.food <= 0) {
                 if (u.carry?.amt) {
                     u.lastRes = f;
@@ -1748,7 +1761,6 @@ export class World {
         u.task = res;
         if (isFarm) {
             const f = r as Building;
-            f.farmer = u;
             // Wander slowly across the field while farming.
             const fx = f.tx * TILE + TILE * (0.6 + 1.8 * (0.5 + 0.5 * Math.sin(this.time * 0.3 + u.id)));
             const fy = f.ty * TILE + TILE * (0.6 + 1.8 * (0.5 + 0.5 * Math.cos(this.time * 0.21 + u.id)));
@@ -1827,6 +1839,9 @@ export class World {
     ): Resource | null {
         let best: Resource | null = null,
             bd = r;
+        // On land, trees and mines are ranked by how far it is to walk to an open side, not by straight line:
+        // the tree just behind the one cut down may be a long way round the forest.
+        const walk = u.naval ? null : this.walkField(x, y, Math.ceil(r / TILE) + 1, u.owner);
         for (const s of this.res) {
             if (s.dead || s === exclude || s === avoid || s.res !== res || s.amount <= 0) continue;
             if (u.owner === 1 && !this.vis[s.ty * this.n + s.tx] && !s.animal) continue;
@@ -1838,13 +1853,67 @@ export class World {
                     : s.type === 'deep_fish' || !this.reaches(u, s) || (!s.animal && !this.reachable(s))
             )
                 continue;
-            const d = dist(x, y, s.x, s.y);
+            const d = walk && !s.loose ? walk(s.tx, s.ty) : dist(x, y, s.x, s.y);
             if (d < bd) {
                 bd = d;
                 best = s;
             }
         }
         return best;
+    }
+
+    // Walking distances over open ground from (x, y), up to r tiles around it. Returns, for a blocked tile
+    // (a tree, a mine), the distance to the nearest open tile beside it, or Infinity when none is reached.
+    private walkField(x: number, y: number, r: number, owner: number) {
+        const m = this.map,
+            cx = Math.floor(x / TILE),
+            cy = Math.floor(y / TILE),
+            size = r * 2 + 1,
+            x0 = cx - r,
+            y0 = cy - r;
+        const d = new Float32Array(size * size).fill(Infinity),
+            heap = new Heap(d);
+        const inField = (tx: number, ty: number) => tx >= x0 && ty >= y0 && tx < x0 + size && ty < y0 + size;
+        const open = (tx: number, ty: number) => inField(tx, ty) && m.inside(tx, ty) && m.free(tx, ty);
+        m.who = owner;
+        // Start from the open ground right around the point: it may be inside a building or a tree.
+        for (let ty = cy - 3; ty <= cy + 3; ty++)
+            for (let tx = cx - 3; tx <= cx + 3; tx++) {
+                if (!open(tx, ty)) continue;
+                const i = (ty - y0) * size + tx - x0;
+                d[i] = dist(x, y, (tx + 0.5) * TILE, (ty + 0.5) * TILE);
+                heap.push(i);
+            }
+        const done = new Uint8Array(size * size);
+        while (heap.size) {
+            const i = heap.pop();
+            if (done[i]) continue;
+            done[i] = 1;
+            const tx = x0 + (i % size),
+                ty = y0 + Math.floor(i / size);
+            for (let dy = -1; dy <= 1; dy++)
+                for (let dx = -1; dx <= 1; dx++) {
+                    if ((!dx && !dy) || !open(tx + dx, ty + dy)) continue;
+                    if (dx && dy && (!open(tx + dx, ty) || !open(tx, ty + dy))) continue; // no cutting corners
+                    const j = i + dy * size + dx,
+                        nd = d[i] + (dx && dy ? 1.414 : 1) * TILE;
+                    if (nd < d[j]) {
+                        d[j] = nd;
+                        heap.push(j);
+                    }
+                }
+        }
+        return (tx: number, ty: number) => {
+            let best = Infinity;
+            for (const [ax, ay] of [
+                [tx + 1, ty],
+                [tx - 1, ty],
+                [tx, ty + 1],
+                [tx, ty - 1],
+            ])
+                if (inField(ax, ay)) best = Math.min(best, d[(ay - y0) * size + ax - x0] + TILE / 2);
+            return best;
+        };
     }
 
     reachable(s: Resource) {
@@ -1952,10 +2021,43 @@ export class World {
         if (notify) this.emit({ type: 'built', owner: b.owner, b });
     }
 
+    // Who is still on a farm: farming it, or carrying its food to a drop site.
+    farmCrew(f: Building) {
+        return (f.farmers = f.farmers.filter(
+            (w) =>
+                !w.dead &&
+                w.owner === f.owner &&
+                (w.order.target === f || (w.order.type === 'return' && w.lastRes === f)),
+        ));
+    }
+
+    farmRoom(f: Building, u: Unit) {
+        const crew = this.farmCrew(f);
+        return crew.includes(u) || crew.length < FARM_CREW;
+    }
+
+    // The farm itself when it has room, else the nearest farm close by that has.
+    farmFor(f: Building, u: Unit): Building | null {
+        if (this.farmRoom(f, u)) return f;
+        let best: Building | null = null,
+            bd = 8 * TILE;
+        for (const b of this.blds) {
+            if (b.type !== 'farm' || b.owner !== u.owner || !b.built || b.dead || !this.farmRoom(b, u)) continue;
+            const d = dist(b.x, b.y, f.x, f.y);
+            if (d < bd) {
+                bd = d;
+                best = b;
+            }
+        }
+        return best;
+    }
+
     private afterBuild(u: Unit, b: Building) {
         u.task = null;
-        if (b.type === 'farm' && (!b.farmer || b.farmer === u || b.farmer.dead || b.farmer.order.target !== b))
+        if (b.type === 'farm' && this.farmRoom(b, u)) {
+            b.farmers.push(u);
             return this.order(u, { type: 'gather', target: b });
+        }
         if (u.queue.length) return this.done(u); // shift-queued work comes first
         // Continue with nearby foundations.
         let next: Building | null = null,

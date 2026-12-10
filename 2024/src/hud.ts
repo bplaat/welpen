@@ -10,6 +10,7 @@ import {
     BldKind,
     CIVS,
     Cost,
+    FARM_CREW,
     RES,
     Res,
     TECHS,
@@ -56,12 +57,13 @@ const ECO: BldKind[] = [
     'mining_camp',
     'farm',
     'palisade',
-    'stone_wall',
     'palisade_gate',
+    'stone_wall',
     'gate',
     'tower',
     'town_center',
     'dock',
+    'market',
 ];
 const MIL: BldKind[] = [
     'barracks',
@@ -590,7 +592,7 @@ export class Hud {
             else {
                 if (e.type === 'farm')
                     lines.push(
-                        `<span class="st"><img src="${glyphIcon('food', null)}">${Math.floor(e.food)} food left</span>`,
+                        `<span class="st"><img src="${glyphIcon('food', null)}">${Math.floor(e.food)} food left</span><span class="st"><img src="${glyphIcon('pop', null)}">${w.farmCrew(e).length} / ${FARM_CREW} farmers</span>`,
                     );
                 if (BLDS[e.type].pop)
                     lines.push(

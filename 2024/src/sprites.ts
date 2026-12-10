@@ -1175,12 +1175,48 @@ export function icon(key: string, draw: (c: C, s: number) => void, size = 48) {
     return url;
 }
 
+// Windmill sails around their hub at (x, y). Built mills turn them; icons and the placement preview
+// show them standing still.
+export const SAIL_Y = 8, // hub height below the mill's top edge
+    SAIL_REST = Math.PI / 4;
+export function millSails(c: C, x: number, y: number, angle: number) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(angle);
+    for (let i = 0; i < 4; i++) {
+        c.rotate(Math.PI / 2);
+        c.fillStyle = '#6b4a2b';
+        c.fillRect(-1, 0, 2, 26);
+        c.fillStyle = 'rgba(245,238,220,0.92)';
+        c.strokeStyle = 'rgba(60,40,20,0.6)';
+        c.lineWidth = 0.8;
+        c.beginPath();
+        c.rect(1, 6, 7, 19);
+        c.fill();
+        c.stroke();
+    }
+    c.fillStyle = '#4a3624';
+    c.beginPath();
+    c.arc(0, 0, 3, 0, 7);
+    c.fill();
+    c.restore();
+}
+
 export function bldIcon(kind: BldKind, t: Team) {
     return icon('b' + kind + t.color, (c, s) => {
         const sp = bldSprite(kind, t);
         if (kind === 'farm' || BLDS[kind].wall) return glyphs[kind](c, s);
-        const k = Math.min(s / sp.width, s / sp.height) * 1.05;
-        c.drawImage(sp, (s - sp.width * k) / 2, (s - sp.height * k) / 2, sp.width * k, sp.height * k);
+        const k = Math.min(s / sp.width, s / sp.height) * 1.05,
+            ox = (s - sp.width * k) / 2,
+            oy = (s - sp.height * k) / 2;
+        c.drawImage(sp, ox, oy, sp.width * k, sp.height * k);
+        if (kind === 'mill') {
+            c.save();
+            c.translate(ox, oy);
+            c.scale(k, k);
+            millSails(c, sp.width / 2, (HEADROOM.mill ?? 30) + SAIL_Y, SAIL_REST);
+            c.restore();
+        }
     });
 }
 

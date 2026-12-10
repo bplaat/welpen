@@ -893,6 +893,7 @@ export const BLDS: Record<BldKind, BldDef> = {
         cost: { wood: 150 },
         time: 25,
         age: 1,
+        req: 'barracks',
         los: 5,
         ma: 0,
         pa: 7,
@@ -918,6 +919,7 @@ export const BLDS: Record<BldKind, BldDef> = {
         cost: { wood: 175 },
         time: 30,
         age: 2,
+        req: 'market',
         los: 5,
         ma: 0,
         pa: 7,
@@ -946,6 +948,7 @@ export const BLDS: Record<BldKind, BldDef> = {
         cost: { wood: 175 },
         time: 30,
         age: 1,
+        req: 'mill',
         los: 5,
         ma: 0,
         pa: 7,
@@ -972,6 +975,7 @@ export const BLDS: Record<BldKind, BldDef> = {
         cost: { wood: 200 },
         time: 40,
         age: 2,
+        req: 'blacksmith',
         los: 5,
         ma: 0,
         pa: 7,
@@ -1078,6 +1082,9 @@ export interface TechDef {
 const fx = (fn: (p: Player) => void) => fn;
 
 // What a unit costs this player, after technologies such as Supplies.
+// Villagers that can work one farm at the same time.
+export const FARM_CREW = 2;
+
 export function unitCost(p: Player, k: UnitKind): Cost {
     const d = p.costMod[k];
     if (!d) return UNITS[k].cost;

@@ -75,7 +75,7 @@ await page.evaluate(() => {
 await page.waitForTimeout(150);
 await page.keyboard.press('q');
 await page.waitForTimeout(300);
-await page.click('#cmds [data-i="7"]'); // Palisade Gate
+await page.click('#cmds [data-i="6"]'); // Palisade Gate
 const gp = await screen((wall.x + 0.5) * 32, (wall.mid + 0.5) * 32);
 await page.mouse.move(gp.x, gp.y);
 await page.waitForTimeout(150);

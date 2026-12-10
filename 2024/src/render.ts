@@ -7,7 +7,7 @@
 import { BLDS, BldKind, TILE } from './defs';
 import { Building, Decal, Ent, Resource, Unit } from './entities';
 import { T } from './map';
-import { bldOffset, bldSprite, canvas, initSprites, nature, Team } from './sprites';
+import { bldOffset, bldSprite, canvas, initSprites, millSails, nature, SAIL_REST, SAIL_Y, Team } from './sprites';
 import { rng, shade } from './util';
 import { drawDot, drawRelic, drawUnit, SKIN } from './unitart';
 import { World } from './world';
@@ -809,7 +809,7 @@ export class Renderer {
             return;
         }
         c.drawImage(sp, x, y);
-        if (b.type === 'mill') this.sails(c, b.x, b.ty * TILE + 8, t + b.id);
+        if (b.type === 'mill') millSails(c, b.x, b.ty * TILE + SAIL_Y, (t + b.id) * 0.8);
         const hp = b.hp / this.w.bMax(b);
         if (hp < 0.7 && b.type !== 'farm') this.fire(c, b, t, hp);
         if (b.queue.length && b.queue[0].unit && b.type !== 'mill') {
@@ -852,29 +852,6 @@ export class Renderer {
                 c.fill();
             }
         }
-    }
-
-    private sails(c: C, x: number, y: number, t: number) {
-        c.save();
-        c.translate(x, y);
-        c.rotate(t * 0.8);
-        for (let i = 0; i < 4; i++) {
-            c.rotate(Math.PI / 2);
-            c.fillStyle = '#6b4a2b';
-            c.fillRect(-1, 0, 2, 26);
-            c.fillStyle = 'rgba(245,238,220,0.92)';
-            c.strokeStyle = 'rgba(60,40,20,0.6)';
-            c.lineWidth = 0.8;
-            c.beginPath();
-            c.rect(1, 6, 7, 19);
-            c.fill();
-            c.stroke();
-        }
-        c.fillStyle = '#4a3624';
-        c.beginPath();
-        c.arc(0, 0, 3, 0, 7);
-        c.fill();
-        c.restore();
     }
 
     private drawWall(c: C, b: Building, team: Team) {
@@ -1295,6 +1272,7 @@ export class Renderer {
                 off = bldOffset(g.kind);
             c.globalAlpha = 0.6;
             c.drawImage(sp, x - off.x, y - off.y);
+            if (g.kind === 'mill') millSails(c, x + s / 2, y + SAIL_Y, SAIL_REST);
             c.globalAlpha = 1;
         });
     }
