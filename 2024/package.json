@@ -1,18 +1,25 @@
 {
     "name": "ridders",
     "private": true,
-    "version": "0.1.0",
+    "version": "1.0.0",
+    "description": "Welpen Game 2024: Ridders - Crowns & Castles, a medieval real-time strategy game",
     "type": "module",
     "scripts": {
         "clean": "rm -rf target",
-        "predev": "node prebuild.js",
         "dev": "vite",
-        "prebuild": "node prebuild.js",
-        "build": "tsc && vite build"
+        "build": "tsc -p . && vite build",
+        "preview": "vite preview",
+        "sim": "tsx test/sim.ts",
+        "test:save": "tsx test/save.ts",
+        "test:combat": "tsx test/combat.ts",
+        "test:ai": "tsx test/ai.ts",
+        "balance": "tsx test/balance.ts"
     },
     "devDependencies": {
-        "spritesmith": "^3.5.1",
-        "typescript": "~5.8.3",
-        "vite": "^7.0.0"
+        "@types/node": "^26.6.11",
+        "playwright-core": "^1.65.2",
+        "tsx": "^4.23.15",
+        "typescript": "^7.0.2",
+        "vite": "^8.4.2"
     }
 }

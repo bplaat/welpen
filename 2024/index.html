@@ -1,31 +1,264 @@
 <!--
-    Copyright (c) 2024-2025 Bastiaan van der Plaat
+    Copyright (c) 2026 Bastiaan van der Plaat
 
     SPDX-License-Identifier: MIT
 -->
 <!doctype html>
 <html lang="en">
     <head>
-        <meta charset="UTF-8" />
-        <meta
-            name="viewport"
-            content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no"
-        />
-        <title>Welpen Game 2024: Ridders</title>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Crowns &amp; Castles</title>
         <link rel="icon" href="data:," />
-        <style>
-            body {
-                margin: 0;
-                overflow: hidden;
-                background-color: #333;
-            }
-
-            canvas {
-                display: block;
-            }
-        </style>
+        <meta
+            name="description"
+            content="Crowns &amp; Castles: a medieval real-time strategy game for up to 8 players. Gather, advance four ages, build castles and fleets, and conquer with knights, archers and trebuchets."
+        />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link
+            rel="stylesheet"
+            href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800&family=Alegreya+Sans:wght@400;500;700;800&display=swap"
+        />
     </head>
     <body>
-        <script type="module" src="./src/main.ts"></script>
+        <canvas id="view"></canvas>
+        <div id="hud" class="hidden">
+            <header id="top" class="wood">
+                <div class="res"><img id="ri-food" alt="Food" /><b id="r-food">0</b></div>
+                <div class="res"><img id="ri-wood" alt="Wood" /><b id="r-wood">0</b></div>
+                <div class="res"><img id="ri-gold" alt="Gold" /><b id="r-gold">0</b></div>
+                <div class="res"><img id="ri-stone" alt="Stone" /><b id="r-stone">0</b></div>
+                <div class="res"><img id="ri-pop" alt="Population" /><b id="r-pop">0/0</b></div>
+                <div id="age">Dark Age</div>
+                <div class="sp"></div>
+                <div id="clock">00:00</div>
+                <button class="tb" id="btn-tech" title="Technology tree (F2)">Tech tree</button>
+                <button class="tb" id="btn-score" title="Scores (F4)">Scores</button>
+                <button class="tb" id="btn-speed" title="Game speed">1x</button>
+                <button class="tb" id="btn-music" title="Music">Music</button>
+                <button class="tb" id="btn-sound" title="Sound effects">Sound</button>
+                <button class="tb" id="btn-menu" title="Pause (P)">Menu</button>
+            </header>
+            <div id="notes"></div>
+            <div id="wonder"></div>
+            <div id="scores" class="wood"></div>
+            <footer id="panel" class="wood">
+                <div id="mmwrap">
+                    <canvas id="minimap"></canvas
+                    ><button id="idle" class="idlebtn" title="Next idle villager (.)">
+                        <img id="idle-img" alt="" /><span id="idle-n">0</span></button
+                    ><button id="idle-mil" class="idlebtn" title="Next idle military unit (,)">
+                        <img id="idle-mil-img" alt="" /><span id="idle-mil-n">0</span></button
+                    ><button id="mm-mode" title="Minimap: everything (click for units only, then resources)">
+                        All
+                    </button>
+                </div>
+                <div id="info"></div>
+                <div id="cmds"></div>
+            </footer>
+            <div id="tip" class="hidden"></div>
+        </div>
+
+        <div id="menu" class="overlay">
+            <div class="setup wood">
+                <header class="shead">
+                    <svg class="crest" viewBox="0 0 84 84" aria-hidden="true">
+                        <path
+                            d="M42 4 74 14v24c0 20-14 34-32 42C24 72 10 58 10 38V14Z"
+                            fill="#2f6fd6"
+                            stroke="#d9b25a"
+                            stroke-width="4"
+                        />
+                        <path d="M42 4v76C24 72 10 58 10 38V14Z" fill="#d23c32" opacity=".9" />
+                        <path
+                            d="M25 46h34l-4-16-8 8-5-12-5 12-8-8z"
+                            fill="#ffd84a"
+                            stroke="#7a5408"
+                            stroke-width="2"
+                            stroke-linejoin="round"
+                        />
+                    </svg>
+                    <div>
+                        <h1>Crowns &amp; Castles</h1>
+                        <p class="sub">
+                            Raise a village, advance through four ages and outlast up to seven rival realms.
+                        </p>
+                    </div>
+                </header>
+                <div class="sbody">
+                    <section>
+                        <h2>Players</h2>
+                        <div class="prow phead">
+                            <span></span><span>Player</span><span>Civilization</span><span>Color</span><span>Team</span>
+                        </div>
+                        <div id="slots"></div>
+                        <p id="civ-info" class="civ"></p>
+                        <button class="tb" id="tt-setup">Tech tree</button>
+                    </section>
+                    <section class="mapcol">
+                        <h2>Map</h2>
+                        <div class="pv">
+                            <canvas id="preview"></canvas
+                            ><button id="reroll" class="tb" title="Generate a new map with these settings">
+                                New map
+                            </button>
+                        </div>
+                        <p id="map-desc" class="mdesc"></p>
+                        <div class="opts">
+                            <label
+                                >Map<select id="o-map">
+                                    <option value="arabia" selected>Arabia</option>
+                                    <option value="black_forest">Black Forest</option>
+                                    <option value="gold_rush">Gold Rush</option>
+                                    <option value="arena">Arena</option>
+                                    <option value="highland">Highland</option>
+                                    <option value="rivers">Rivers</option>
+                                    <option value="baltic">Baltic</option>
+                                    <option value="oasis">Oasis</option>
+                                    <option value="mediterranean">Mediterranean</option>
+                                    <option value="lakes">Lakeland</option>
+                                    <option value="fortress">Fortress</option>
+                                    <option value="nomad">Nomad</option>
+                                    <option value="continental">Continental</option>
+                                    <option value="islands">Islands</option>
+                                    <option value="team_islands">Team Islands</option>
+                                    <option value="archipelago">Archipelago</option>
+                                    <option value="random">Random</option>
+                                </select></label
+                            >
+                            <label
+                                >Map size<select id="o-size">
+                                    <option value="auto" selected>Auto</option>
+                                    <option value="tiny">Tiny</option>
+                                    <option value="small">Small</option>
+                                    <option value="medium">Medium</option>
+                                    <option value="large">Large</option>
+                                    <option value="huge">Huge</option>
+                                </select></label
+                            >
+                            <label
+                                >Resources<select id="o-resources">
+                                    <option value="0" selected>Standard</option>
+                                    <option value="1">Medium</option>
+                                    <option value="2">High</option>
+                                </select></label
+                            >
+                            <label
+                                >Starting age<select id="o-startAge">
+                                    <option value="0" selected>Dark Age</option>
+                                    <option value="1">Feudal Age</option>
+                                    <option value="2">Castle Age</option>
+                                    <option value="3">Imperial Age</option>
+                                </select></label
+                            >
+                            <label
+                                >Reveal map<select id="o-reveal">
+                                    <option value="normal" selected>Normal</option>
+                                    <option value="explored">Explored</option>
+                                    <option value="all">All visible</option>
+                                </select></label
+                            >
+                            <label
+                                >Population<select id="o-popLimit">
+                                    <option value="75">75</option>
+                                    <option value="125">125</option>
+                                    <option value="200" selected>200</option>
+                                </select></label
+                            >
+                            <label
+                                >Victory<select id="o-victory">
+                                    <option value="standard" selected>Standard (conquest, wonder, relics)</option>
+                                    <option value="conquest">Conquest</option>
+                                </select></label
+                            >
+                        </div>
+                    </section>
+                </div>
+                <footer class="sfoot">
+                    <p class="small">Mouse and keyboard recommended &middot; Enter starts</p>
+                    <button class="go alt" id="load-open">Load game</button
+                    ><button class="go" id="start">Start game</button>
+                </footer>
+            </div>
+        </div>
+
+        <div id="pause" class="overlay hidden">
+            <div class="card wood">
+                <h1>Paused</h1>
+                <div class="keys">
+                    <kbd>Left drag</kbd><span>Select units (double-click selects all of a type)</span>
+                    <kbd>Right click</kbd><span>Move, gather, build, repair, attack, set rally point</span>
+                    <kbd>Shift + right click</kbd><span>Queue waypoints and orders</span> <kbd>A / S / D, F</kbd
+                    ><span>Army: aggressive, defensive, stand ground stance; patrol</span>
+                    <kbd>Q W E R T / A S D F G / Z X C V B</kbd><span>Command grid hotkeys (Shift = queue 5)</span>
+                    <kbd>H</kbd><span>Select Town Center</span> <kbd>. and ,</kbd
+                    ><span>Next idle villager / next idle military unit</span> <kbd>M</kbd
+                    ><span>Select the whole army</span> <kbd>Shift + place</kbd
+                    ><span>Place several buildings; the villagers build them in turn</span> <kbd>Ctrl + 1-9</kbd
+                    ><span>Assign control group; 1-9 to recall, twice to jump</span> <kbd>Space</kbd
+                    ><span>Jump to selection or last alert</span> <kbd>Arrows / edges</kbd
+                    ><span>Scroll; wheel zooms, middle-drag pans</span> <kbd>Delete</kbd><span>Delete selection</span>
+                    <kbd>F2</kbd><span>Technology tree</span> <kbd>F4</kbd><span>Show or hide scores</span> <kbd>P</kbd
+                    ><span>Pause</span>
+                </div>
+                <p class="small">
+                    Tips: walls are dragged; put a gate on a wall so your own units can pass. Ring the Town Center bell
+                    to shelter villagers. Monks heal, convert and carry relics to a Monastery for gold. Rams crush
+                    buildings. Markets trade surplus for gold, and their Tribute page sends resources to allies (Shift
+                    sends 500); a Trade Cart sent to another Market (an ally's pays best) brings back gold, and Trade
+                    Cogs do the same between Docks. High ground gives +25% damage. Boar fight back: hunt them with
+                    several villagers, or lead one back to the Town Center, whose arrows help (a lone hurt hunter does
+                    this by itself). The unit panel shows when high ground helps or hurts. Scouts push deer, and ancient
+                    ruins hold treasure for whoever finds them first. On water maps build a Dock: right-click a
+                    Transport Ship with units selected to board, then right-click land to sail over and unload. Beware
+                    the wolves.
+                </p>
+                <div class="row">
+                    <button class="go" id="resume">Resume</button><button class="go alt" id="save">Save game</button
+                    ><button class="go alt" id="load-open2">Load game</button
+                    ><button class="go alt" id="quit">Quit to menu</button>
+                </div>
+            </div>
+        </div>
+
+        <div id="over" class="overlay hidden">
+            <div class="card wood">
+                <h1 id="over-title">Victory!</h1>
+                <p class="sub" id="over-sub"></p>
+                <div class="graph">
+                    <div class="tabs" role="tablist" id="graph-tabs">
+                        <button class="tb on" data-g="score">Score</button
+                        ><button class="tb" data-g="army">Military</button
+                        ><button class="tb" data-g="vils">Villagers</button>
+                    </div>
+                    <canvas id="graph" aria-label="Timeline of each player over the game"></canvas>
+                    <div class="gtip hidden" id="graph-tip"></div>
+                </div>
+                <div class="scroll"><table id="over-stats"></table></div>
+                <div class="row">
+                    <button class="go" id="again">New game</button><button class="go alt" id="watch">Reveal map</button>
+                </div>
+            </div>
+        </div>
+        <div id="loads" class="overlay hidden">
+            <div class="card wood">
+                <h1>Load game</h1>
+                <div id="load-list" class="loadlist"></div>
+                <div class="row">
+                    <button class="go alt" id="load-file">Load from file</button
+                    ><button class="go alt" id="load-close">Close</button>
+                </div>
+                <input type="file" id="load-input" accept=".txt,text/plain" hidden />
+            </div>
+        </div>
+        <div id="techtree" class="overlay hidden" role="dialog" aria-labelledby="tt-title">
+            <div class="card wood tt">
+                <h1 id="tt-title">Technology tree</h1>
+                <p id="tt-sub" class="small"></p>
+                <div id="tt-grid"></div>
+                <div class="row"><button class="go alt" id="tt-close">Close</button></div>
+            </div>
+        </div>
+        <script type="module" src="/src/main.ts"></script>
     </body>
 </html>
