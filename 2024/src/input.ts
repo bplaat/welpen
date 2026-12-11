@@ -79,7 +79,11 @@ export function bindInput(g: Game) {
             e.preventDefault();
             if (!g.running) return;
             const before = g.world(e.clientX, e.clientY);
-            g.cam.z = clamp(g.cam.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12), g.minZoom(), 1.8);
+            // By how far the wheel turned, not per event: smooth-scrolling mice and trackpads send many small steps.
+            // A wheel notch (100 px, or 3 lines) is 12%; with ctrl it is a trackpad pinch, which moves in small steps.
+            const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? innerHeight : 1),
+                step = clamp(px, -300, 300) * (e.ctrlKey ? 0.01 : Math.log(1.12) / 100);
+            g.cam.z = clamp(g.cam.z * Math.exp(-step), g.minZoom(), 1.8);
             g.cam.x = before.x - e.clientX / g.cam.z;
             g.cam.y = before.y - e.clientY / g.cam.z;
             g.clampCam();
@@ -88,9 +92,11 @@ export function bindInput(g: Game) {
     );
     // Minimap.
     const mm = (e: MouseEvent) => {
-        const rect = g.mini.getBoundingClientRect();
-        const x = ((e.clientX - rect.left) / rect.width) * g.w.n * TILE,
-            y = ((e.clientY - rect.top) / rect.height) * g.w.n * TILE;
+        // Inside the border: the map fills the client area.
+        const m = g.mini,
+            rect = m.getBoundingClientRect();
+        const x = ((e.clientX - rect.left - m.clientLeft) / m.clientWidth) * g.w.n * TILE,
+            y = ((e.clientY - rect.top - m.clientTop) / m.clientHeight) * g.w.n * TILE;
         if (e.button === 2 || e.buttons & 2) {
             if (e.type === 'mousedown') g.rightClickWorld(x, y);
         } else g.centerOn(x, y);
@@ -169,17 +175,14 @@ export function bindInput(g: Game) {
     $('tt-close').addEventListener('click', closeTechTree);
     $('btn-menu').addEventListener('click', () => g.togglePause());
     $('btn-speed').addEventListener('click', () => {
-        g.speed = g.speed === 1 ? 1.5 : g.speed === 1.5 ? 2 : 1;
+        const speeds = [1, 1.5, 2, 5];
+        g.speed = speeds[(speeds.indexOf(g.speed) + 1) % speeds.length];
         $('btn-speed').textContent = `${g.speed}x`;
     });
     $('btn-sound').addEventListener('click', () => {
         g.snd.unlock();
         g.snd.setMuted(!g.snd.muted);
         $('btn-sound').classList.toggle('off', g.snd.muted);
-    });
-    $('btn-music').addEventListener('click', () => {
-        g.snd.music = !g.snd.music;
-        $('btn-music').classList.toggle('off', !g.snd.music);
     });
     $('start').addEventListener('click', () => g.start());
     $('resume').addEventListener('click', () => g.togglePause());
@@ -231,13 +234,17 @@ export function bindInput(g: Game) {
     $('again').addEventListener('click', () => g.toMenu());
     $('watch').addEventListener('click', () => {
         $('over').classList.add('hidden');
+        g.watching = true; // as in AoE2, the others play on while you look on
         g.w.revealAll = true;
         g.w.updateFog();
         g.r.updateFog();
     });
     addEventListener('keydown', (e) => key(g, e));
     addEventListener('keyup', (e) => g.keys.delete(e.key.toLowerCase()));
-    addEventListener('blur', () => g.keys.clear());
+    addEventListener('blur', () => {
+        g.keys.clear();
+        g.pan = g.drag = null; // a drag cut off by switching windows does not stay stuck
+    });
 }
 
 function key(g: Game, e: KeyboardEvent) {
@@ -260,7 +267,7 @@ function key(g: Game, e: KeyboardEvent) {
             k === 'enter' &&
             $('loads').classList.contains('hidden') &&
             !($('start') as HTMLButtonElement).disabled &&
-            !(e.target instanceof HTMLSelectElement)
+            e.target === document.body // a focused button or list handles its own Enter
         )
             g.start();
         return;
@@ -306,7 +313,9 @@ function key(g: Game, e: KeyboardEvent) {
         g.deleteSel();
         return;
     }
-    if (/^[0-9]$/.test(k)) {
+    if (g.w.over && !g.watching) return; // the end screen is up
+    const digit = /^Digit([0-9])$/.exec(e.code)?.[1]; // by key position: Shift+digit types a symbol
+    if (digit) {
         e.preventDefault();
         if (e.ctrlKey || e.metaKey) {
             g.groups.set(k, [...g.sel]);

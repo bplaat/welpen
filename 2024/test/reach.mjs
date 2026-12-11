@@ -44,12 +44,7 @@ const civs = process.env.CIVS?.split(',') ?? [
     'teutons',
     'vikings',
 ];
-const { page, log, done } = await launch(kind);
-let failed = false;
-const check = (ok, what) => {
-    failed ||= !ok;
-    log(ok ? 'ok:' : 'FAILED:', what);
-};
+const { page, log, check, done } = await launch(kind);
 
 for (const civ of civs) {
     await page.evaluate(() => window.game.running && window.game.toMenu());
@@ -139,4 +134,3 @@ for (const civ of civs) {
     );
 }
 await done();
-if (failed) process.exit(1);

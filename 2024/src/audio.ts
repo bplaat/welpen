@@ -4,17 +4,15 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Tiny WebAudio synth for effects and a gentle generative lute-like soundtrack.
+// Tiny WebAudio synth for sound effects. Every effect is built from the same soft shapes (sine, triangle and
+// filtered noise) and leveled by one compressor, so none jumps out; world sounds fade toward the screen edge.
 export class Sound {
     private ctx: AudioContext | null = null;
     private master!: GainNode;
-    private musicBus!: GainNode;
     private noiseBuf!: AudioBuffer;
     private last = new Map<string, number>();
-    private musicT = 0;
-    private bar = 0;
+    private level = 1; // loudness of the world sound being made, by where it is on screen
     muted = false;
-    music = true;
 
     unlock() {
         if (this.ctx) {
@@ -26,10 +24,10 @@ export class Sound {
             this.ctx = ctx;
             this.master = ctx.createGain();
             this.master.gain.value = 0.5;
-            this.master.connect(ctx.destination);
-            this.musicBus = ctx.createGain();
-            this.musicBus.gain.value = 0.22;
-            this.musicBus.connect(this.master);
+            const comp = ctx.createDynamicsCompressor();
+            comp.threshold.value = -20;
+            comp.ratio.value = 4;
+            this.master.connect(comp).connect(ctx.destination);
             this.noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
             const d = this.noiseBuf.getChannelData(0);
             for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
@@ -51,7 +49,7 @@ export class Sound {
         return true;
     }
 
-    private tone(freq: number, dur: number, type: OscillatorType, vol: number, at = 0, slide = 0, bus?: GainNode) {
+    private tone(freq: number, dur: number, type: OscillatorType, vol: number, at = 0, slide = 0) {
         const c = this.ctx!,
             t = c.currentTime + at;
         const o = c.createOscillator(),
@@ -60,9 +58,9 @@ export class Sound {
         o.frequency.setValueAtTime(freq, t);
         if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, freq * slide), t + dur);
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+        g.gain.exponentialRampToValueAtTime(vol * this.level, t + 0.008);
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-        o.connect(g).connect(bus ?? this.master);
+        o.connect(g).connect(this.master);
         o.start(t);
         o.stop(t + dur + 0.05);
     }
@@ -77,7 +75,7 @@ export class Sound {
         f.type = type;
         f.frequency.value = freq;
         f.Q.value = q;
-        g.gain.setValueAtTime(vol, t);
+        g.gain.setValueAtTime(vol * this.level, t);
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
         s.connect(f).connect(g).connect(this.master);
         s.start(t, Math.random() * 0.5);
@@ -150,7 +148,9 @@ export class Sound {
         }
     }
 
-    play(kind: string) {
+    // level: 1 for interface sounds and the middle of the screen, less toward its edges.
+    play(kind: string, level = 1) {
+        this.level = level;
         switch (kind) {
             case 'click':
                 if (this.ok(kind, 0.03)) this.tone(880, 0.06, 'triangle', 0.08);
@@ -162,7 +162,7 @@ export class Sound {
                 }
                 break;
             case 'order':
-                if (this.ok(kind, 0.08)) this.tone(392, 0.09, 'square', 0.035, 0, 1.3);
+                if (this.ok(kind, 0.08)) this.tone(440, 0.09, 'triangle', 0.07, 0, 1.25);
                 break;
             case 'wood':
                 if (this.ok(kind, 0.18)) {
@@ -188,7 +188,7 @@ export class Sound {
             case 'sword':
                 if (this.ok(kind, 0.09)) {
                     this.noise(0.09, 0.2, 'highpass', 2500);
-                    this.tone(1200 + Math.random() * 800, 0.15, 'square', 0.025, 0, 0.7);
+                    this.tone(1500 + Math.random() * 600, 0.12, 'triangle', 0.04, 0, 0.8);
                 }
                 break;
             case 'arrow':
@@ -201,7 +201,10 @@ export class Sound {
                 }
                 break;
             case 'death':
-                if (this.ok(kind, 0.12)) this.tone(220, 0.25, 'sawtooth', 0.04, 0, 0.4);
+                if (this.ok(kind, 0.12)) {
+                    this.tone(200, 0.22, 'triangle', 0.08, 0, 0.5);
+                    this.noise(0.12, 0.08, 'lowpass', 600);
+                }
                 break;
             case 'collapse':
                 if (this.ok(kind, 0.3)) {
@@ -228,7 +231,7 @@ export class Sound {
             case 'age':
                 if (this.ok(kind, 1)) {
                     [392, 392, 523, 659, 784, 1046].forEach((f, i) => {
-                        this.tone(f, 0.45, 'sawtooth', 0.045, i * 0.16);
+                        this.tone(f, 0.45, 'triangle', 0.08, i * 0.16);
                         this.tone(f / 2, 0.45, 'triangle', 0.06, i * 0.16);
                     });
                 }
@@ -236,8 +239,8 @@ export class Sound {
             case 'alarm':
                 if (this.ok(kind, 4)) {
                     for (let i = 0; i < 2; i++) {
-                        this.tone(196, 0.5, 'sawtooth', 0.07, i * 0.6, 1.02);
-                        this.tone(294, 0.5, 'sawtooth', 0.05, i * 0.6 + 0.05);
+                        this.tone(196, 0.5, 'triangle', 0.12, i * 0.6, 1.02);
+                        this.tone(294, 0.5, 'triangle', 0.08, i * 0.6 + 0.05);
                     }
                 }
                 break;
@@ -252,7 +255,7 @@ export class Sound {
                     for (let i = 0; i < 6; i++)
                         o.frequency.linearRampToValueAtTime(i % 2 ? 330 : 520, t + 0.12 * (i + 1));
                     g.gain.setValueAtTime(0.0001, t);
-                    g.gain.exponentialRampToValueAtTime(0.12, t + 0.05);
+                    g.gain.exponentialRampToValueAtTime(0.12 * this.level, t + 0.05);
                     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
                     o.connect(g).connect(this.master);
                     o.start(t);
@@ -260,46 +263,17 @@ export class Sound {
                 }
                 break;
             case 'error':
-                if (this.ok(kind, 0.3)) this.tone(160, 0.18, 'square', 0.05);
+                if (this.ok(kind, 0.3)) {
+                    this.tone(180, 0.1, 'triangle', 0.09);
+                    this.tone(150, 0.14, 'triangle', 0.09, 0.09);
+                }
                 break;
             case 'win':
                 [523, 659, 784, 1046, 784, 1046].forEach((f, i) => this.tone(f, 0.5, 'triangle', 0.1, i * 0.2));
                 break;
             case 'lose':
-                [392, 349, 311, 262].forEach((f, i) => this.tone(f, 0.7, 'sawtooth', 0.05, i * 0.35));
+                [392, 349, 311, 262].forEach((f, i) => this.tone(f, 0.7, 'triangle', 0.1, i * 0.35));
                 break;
         }
-    }
-
-    // Generative music in D dorian: a soft drone plus plucked arpeggios.
-    tick(dt: number) {
-        if (!this.ctx || this.muted || !this.music) return;
-        this.musicT -= dt;
-        if (this.musicT > 0) return;
-        const beat = 0.42;
-        this.musicT = beat;
-        const scale = [146.8, 164.8, 174.6, 196, 220, 246.9, 261.6, 293.7, 329.6, 349.2, 392];
-        const chords = [
-            [0, 2, 4],
-            [3, 5, 7],
-            [2, 4, 6],
-            [0, 3, 5],
-        ];
-        const ch = chords[Math.floor(this.bar / 8) % chords.length];
-        const step = this.bar % 8;
-        if (step === 0) this.tone(scale[ch[0]] / 2, beat * 8, 'triangle', 0.05, 0, 0, this.musicBus);
-        if (Math.random() < (step % 2 ? 0.45 : 0.8)) {
-            const n = ch[Math.floor(Math.random() * 3)] + (Math.random() < 0.3 ? 4 : 0);
-            this.tone(
-                scale[Math.min(n, scale.length - 1)] * (Math.random() < 0.25 ? 2 : 1),
-                beat * 2.2,
-                'triangle',
-                0.07,
-                0,
-                0,
-                this.musicBus,
-            );
-        }
-        this.bar++;
     }
 }

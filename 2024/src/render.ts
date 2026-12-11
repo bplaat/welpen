@@ -5,9 +5,21 @@
  */
 
 import { BLDS, BldKind, TILE } from './defs';
-import { Building, Decal, Ent, Resource, Unit } from './entities';
-import { T } from './map';
-import { bldOffset, bldSprite, canvas, initSprites, millSails, nature, SAIL_REST, SAIL_Y, Team } from './sprites';
+import { Building, Decal, decalLife, Ent, foot, Resource, Unit } from './entities';
+import { Biome, T } from './map';
+import {
+    bldOffset,
+    bldSprite,
+    canvas,
+    initSprites,
+    millSails,
+    nature,
+    RES,
+    SAIL_REST,
+    SAIL_Y,
+    spriteSize,
+    Team,
+} from './sprites';
 import { rng, shade } from './util';
 import { drawDot, drawRelic, drawUnit, SKIN } from './unitart';
 import { World } from './world';
@@ -32,17 +44,63 @@ export interface Ghost {
     kind: BldKind;
     tiles: [number, number][];
     ok: boolean[];
+    vert?: boolean; // a gate across a north-south wall line
 }
 
 const CH = 16; // terrain chunk size in tiles
+// Chunks cx0..cx1 x cy0..cy1, nearest the middle of the view first: what is looked at is baked first.
+const around = (cam: Camera, x0: number, y0: number, x1: number, y1: number) => {
+    const mx = (cam.x + cam.w / cam.z / 2) / TILE / CH - 0.5,
+        my = (cam.y + cam.h / cam.z / 2) / TILE / CH - 0.5,
+        out: [number, number][] = [];
+    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) out.push([cx, cy]);
+    return out.sort((a, b) => Math.hypot(a[0] - mx, a[1] - my) - Math.hypot(b[0] - mx, b[1] - my));
+};
 const PROP = new Set(['tree', 'pine', 'gold', 'stone', 'berry']); // static resources
 const PAD = 64; // room around a baked prop chunk for tree crowns
+// Ground colours and tufts of each look of the land.
+const PALETTES: Record<
+    Biome,
+    { grass: string; dirt: string; forest: string; sand: string; tuft: string; tuft2: string }
+> = {
+    grass: {
+        grass: '#7cbd52',
+        dirt: '#c2a06a',
+        forest: '#5c9a3e',
+        sand: '#e6d397',
+        tuft: 'rgba(40,90,20,0.35)',
+        tuft2: 'rgba(200,240,140,0.3)',
+    },
+    desert: {
+        grass: '#d4bb7c',
+        dirt: '#c0955c',
+        forest: '#b59f62',
+        sand: '#ead9a4',
+        tuft: 'rgba(120,96,40,0.35)',
+        tuft2: 'rgba(255,240,190,0.3)',
+    },
+    snow: {
+        grass: '#e6edf2',
+        dirt: '#c4c3bf',
+        forest: '#8fa39d',
+        sand: '#d3dde2',
+        tuft: 'rgba(100,125,150,0.3)',
+        tuft2: 'rgba(255,255,255,0.6)',
+    },
+};
+// Tree sprites of each look: [leafy trees, pines]. In the desert every tree is a palm.
+const TREES: Record<Biome, [HTMLCanvasElement[], HTMLCanvasElement[]]> = {
+    grass: [nature.tree, nature.pine],
+    desert: [nature.palm, nature.palm],
+    snow: [nature.snowTree, nature.snowPine],
+};
 
 export class Renderer {
     private chunks = new Map<number, HTMLCanvasElement>();
     private halves = new Map<number, HTMLCanvasElement>();
     // Far zoom: trees, mines and bushes of a chunk baked at half scale, rebaked when what is left in it changes look.
-    private props = new Map<number, { cv: HTMLCanvasElement; left: number }>();
+    private props = new Map<number, { cv: HTMLCanvasElement; left: number; S: number }>();
+    private sharp = new Map<number, { cv: HTMLCanvasElement; S: number }>(); // terrain chunks baked finer, while in view
     private depth!: Float32Array;
     mini!: HTMLCanvasElement;
     fog: HTMLCanvasElement;
@@ -108,23 +166,7 @@ export class Renderer {
     }
 
     private pal() {
-        return this.w.map.desert
-            ? {
-                  grass: '#d4bb7c',
-                  dirt: '#c0955c',
-                  forest: '#b59f62',
-                  sand: '#ead9a4',
-                  tuft: 'rgba(120,96,40,0.35)',
-                  tuft2: 'rgba(255,240,190,0.3)',
-              }
-            : {
-                  grass: '#7cbd52',
-                  dirt: '#c2a06a',
-                  forest: '#5c9a3e',
-                  sand: '#e6d397',
-                  tuft: 'rgba(40,90,20,0.35)',
-                  tuft2: 'rgba(200,240,140,0.3)',
-              };
+        return PALETTES[this.w.map.biome];
     }
 
     // Terrain is baked lazily in chunks of CH tiles (plus a margin so blur and blobs blend across seams).
@@ -145,7 +187,19 @@ export class Renderer {
     private chunk(cx: number, cy: number) {
         const key = cy * 1000 + cx;
         let cv = this.chunks.get(key);
-        if (cv) return cv;
+        if (!cv) this.chunks.set(key, (cv = this.bakeChunk(cx, cy, 1)));
+        return cv;
+    }
+
+    // Pixels per world pixel to bake cached art at for this view: what the screen shows, in half steps, so
+    // zoomed in on a sharp screen it stays crisp, and zoomed out it costs little.
+    private bakeScale(cam: Camera) {
+        const dpr = Math.min(2, devicePixelRatio || 1);
+        return Math.min(RES, Math.max(0.5, Math.ceil(cam.z * dpr * 2) / 2));
+    }
+
+    private bakeChunk(cx: number, cy: number, S: number) {
+        const key = cy * 1000 + cx;
         const w = this.w,
             n = w.n,
             m = w.map,
@@ -154,8 +208,8 @@ export class Renderer {
         const x0 = cx * CH - M,
             y0 = cy * CH - M,
             span = CH + M * 2;
-        let c: C;
-        [cv, c] = canvas(span * TILE, span * TILE);
+        const [cv, c] = canvas(span * TILE * S, span * TILE * S);
+        c.scale(S, S);
         c.translate(-x0 * TILE, -y0 * TILE);
         const r = rng(w.cfg.seed * 31 + key);
         const each = (fn: (x: number, y: number, t: T) => void) => {
@@ -173,8 +227,8 @@ export class Renderer {
         const blur = (px: number) => {
             c.save();
             c.setTransform(1, 0, 0, 1, 0, 0);
-            c.filter = `blur(${px}px)`;
-            c.drawImage(cv!, 0, 0);
+            c.filter = `blur(${px * S}px)`;
+            c.drawImage(cv, 0, 0);
             c.restore();
         };
         blur(10);
@@ -243,7 +297,7 @@ export class Renderer {
                     c.fill();
                 }
             }
-            if (t === T.GRASS && r() < (m.desert ? 0.01 : 0.05)) {
+            if (t === T.GRASS && r() < { grass: 0.05, desert: 0.01, snow: 0 }[m.biome]) {
                 const col = ['#fff4f0', '#ffe066', '#f49ac1', '#b9a6ff'][Math.floor(r() * 4)];
                 const ox = px + r() * TILE,
                     oy = py + r() * TILE;
@@ -261,7 +315,6 @@ export class Renderer {
                 c.fill();
             }
         });
-        this.chunks.set(key, cv);
         return cv;
     }
 
@@ -272,52 +325,69 @@ export class Renderer {
         const x1 = Math.min(Math.ceil(n / CH) - 1, Math.floor((cam.x + cam.w / cam.z) / TILE / CH));
         const y1 = Math.min(Math.ceil(n / CH) - 1, Math.floor((cam.y + cam.h / cam.z) / TILE / CH));
         let budget = 4;
-        const last = Math.ceil(n / CH) - 1;
-        for (let cy = y0; cy <= y1; cy++)
-            for (let cx = x0; cx <= x1; cx++) {
-                const ready = this.chunks.has(cy * 1000 + cx);
-                if (!ready && budget <= 0) {
-                    // Not baked yet: show a soft low-res stand-in this frame.
-                    c.imageSmoothingEnabled = true;
-                    const sw = Math.min(CH, n - cx * CH),
-                        sh = Math.min(CH, n - cy * CH);
-                    c.drawImage(
-                        this.mini,
-                        cx * CH,
-                        cy * CH,
-                        sw,
-                        sh,
-                        cx * CH * TILE,
-                        cy * CH * TILE,
-                        sw * TILE,
-                        sh * TILE,
-                    );
-                    continue;
-                }
-                if (!ready) budget--;
-                // Overlap neighbours by a pixel against hairline seams when zoomed, but never past the map edge
-                // (no clip: a clip region makes every draw slow in Firefox).
-                // Zoomed far out, a half-size copy saves the browser from shrinking the full chunk every frame.
-                // Made a few per frame, so zooming out does not stall on all of them at once.
-                const half = cam.z < 0.55 && (this.halves.has(cy * 1000 + cx) || budget-- > 0);
-                const cv = half ? this.halfChunk(cx, cy) : this.chunk(cx, cy),
-                    k = half ? 0.5 : 1,
-                    M = 2 * k,
-                    l = cx ? 1 : 0,
-                    t = cy ? 1 : 0;
-                const w = Math.min(CH, n - cx * CH) * TILE + l + (cx < last ? 1 : 0),
-                    h = Math.min(CH, n - cy * CH) * TILE + t + (cy < last ? 1 : 0);
-                c.drawImage(
-                    cv,
-                    M * TILE - l * k,
-                    M * TILE - t * k,
-                    w * k,
-                    h * k,
-                    cx * CH * TILE - l,
-                    cy * CH * TILE - t,
-                    w,
-                    h,
-                );
+        const last = Math.ceil(n / CH) - 1,
+            S = Math.min(2, this.bakeScale(cam)); // finer ground once the screen shows more than 1x, up to 2x
+        // Fine bakes are big: only those in view, and the ring of chunks around it, are kept.
+        const near = (k: number) =>
+            k % 1000 >= x0 - 1 &&
+            k % 1000 <= x1 + 1 &&
+            Math.floor(k / 1000) >= y0 - 1 &&
+            Math.floor(k / 1000) <= y1 + 1;
+        for (const k of this.sharp.keys()) if (S <= 1 || !near(k)) this.sharp.delete(k);
+        for (const [cx, cy] of around(cam, x0, y0, x1, y1)) {
+            const ready = this.chunks.has(cy * 1000 + cx);
+            if (!ready && budget <= 0) {
+                // Not baked yet: show a soft low-res stand-in this frame.
+                c.imageSmoothingEnabled = true;
+                const sw = Math.min(CH, n - cx * CH),
+                    sh = Math.min(CH, n - cy * CH);
+                c.drawImage(this.mini, cx * CH, cy * CH, sw, sh, cx * CH * TILE, cy * CH * TILE, sw * TILE, sh * TILE);
+                continue;
+            }
+            if (!ready) budget--;
+            // Overlap neighbours by a pixel against hairline seams when zoomed, but never past the map edge
+            // (no clip: a clip region makes every draw slow in Firefox).
+            // Zoomed far out, a half-size copy saves the browser from shrinking the full chunk every frame.
+            // Made a few per frame, so zooming out does not stall on all of them at once.
+            // Zoomed in, a finer bake (made a few per frame too) in place of the plain one.
+            const key = cy * 1000 + cx,
+                half = cam.z < 0.55 && (this.halves.has(key) || budget-- > 0);
+            let sharp = this.sharp.get(key);
+            if (S > 1 && (sharp?.S ?? 0) < S && budget-- > 0)
+                this.sharp.set(key, (sharp = { cv: this.bakeChunk(cx, cy, S), S }));
+            const cv = sharp ? sharp.cv : half ? this.halfChunk(cx, cy) : this.chunk(cx, cy),
+                k = sharp ? sharp.S : half ? 0.5 : 1,
+                M = 2 * k,
+                l = cx ? 1 : 0,
+                t = cy ? 1 : 0;
+            const w = Math.min(CH, n - cx * CH) * TILE + l + (cx < last ? 1 : 0),
+                h = Math.min(CH, n - cy * CH) * TILE + t + (cy < last ? 1 : 0);
+            c.drawImage(
+                cv,
+                M * TILE - l * k,
+                M * TILE - t * k,
+                w * k,
+                h * k,
+                cx * CH * TILE - l,
+                cy * CH * TILE - t,
+                w,
+                h,
+            );
+        }
+        // Time to spare this frame: one chunk of the ring around the view is made fine ahead, so panning does
+        // not show blurry ground while it catches up.
+        if (S > 1 && budget > 0)
+            for (const [cx, cy] of around(
+                cam,
+                Math.max(0, x0 - 1),
+                Math.max(0, y0 - 1),
+                Math.min(last, x1 + 1),
+                Math.min(last, y1 + 1),
+            )) {
+                const key = cy * 1000 + cx;
+                if ((this.sharp.get(key)?.S ?? 0) >= S) continue;
+                this.sharp.set(key, { cv: this.bakeChunk(cx, cy, S), S });
+                return;
             }
     }
 
@@ -342,16 +412,28 @@ export class Renderer {
         const x1 = Math.min(cols - 1, Math.floor((cam.x + cam.w / cam.z) / TILE / CH)),
             y1 = Math.min(cols - 1, Math.floor((cam.y + cam.h / cam.z + 80) / TILE / CH));
         let budget = 3;
+        const S = this.bakeScale(cam);
+        // Zoomed in, the trees, rocks and bushes in view are drawn one by one from their sharp sprites.
+        if (S > 1) {
+            const v = (r: { x: number; y: number }) =>
+                r.x > cam.x - 2 * TILE &&
+                r.y > cam.y - TILE &&
+                r.x < cam.x + cam.w / cam.z + 2 * TILE &&
+                r.y < cam.y + cam.h / cam.z + 3 * TILE;
+            for (const r of w.res.filter((r) => PROP.has(r.type) && v(r)).sort((a, b) => a.y - b.y))
+                this.drawRes(c, r, 0);
+            return;
+        }
+        // Baked from the middle of the view outward, drawn top to bottom (crowns overlap the chunk above).
+        for (const [cx, cy] of around(cam, x0, y0, x1, y1)) {
+            const k = cy * 1000 + cx,
+                cnt = left.get(k) ?? 0,
+                p = this.props.get(k);
+            if (!p || ((p.left !== cnt || p.S !== S) && budget-- > 0)) this.bakeProps(cx, cy, cnt, S); // else stale a frame
+        }
         for (let cy = y0; cy <= y1; cy++)
             for (let cx = x0; cx <= x1; cx++) {
-                const k = cy * 1000 + cx,
-                    cnt = left.get(k) ?? 0;
-                let p = this.props.get(k);
-                if (!p || p.left !== cnt) {
-                    if (budget-- <= 0 && p) {
-                        /* stale for a frame: rebuild later */
-                    } else p = this.bakeProps(cx, cy, cnt);
-                }
+                const p = this.props.get(cy * 1000 + cx);
                 if (p && p.left)
                     c.drawImage(
                         p.cv,
@@ -363,16 +445,15 @@ export class Renderer {
             }
     }
 
-    private bakeProps(cx: number, cy: number, cnt: number) {
-        const S = 0.5,
-            [cv, c] = canvas((CH * TILE + PAD * 2) * S, (CH * TILE + PAD * 2) * S);
+    private bakeProps(cx: number, cy: number, cnt: number, S: number) {
+        const [cv, c] = canvas((CH * TILE + PAD * 2) * S, (CH * TILE + PAD * 2) * S);
         c.scale(S, S);
         c.translate(PAD - cx * CH * TILE, PAD - cy * CH * TILE);
         const mine = this.w.res
             .filter((r) => PROP.has(r.type) && Math.floor(r.tx / CH) === cx && Math.floor(r.ty / CH) === cy)
             .sort((a, b) => a.y - b.y);
         for (const r of mine) this.drawRes(c, r, 0); // the fog layer hides what is unexplored
-        const p = { cv, left: cnt };
+        const p = { cv, left: cnt, S };
         this.props.set(cy * 1000 + cx, p);
         return p;
     }
@@ -427,7 +508,7 @@ export class Renderer {
                 list.push({ y: r.y + (r.animal ? 0 : 10), e: r });
         for (const b of w.blds)
             if (b.type !== 'farm' && inView(b.x, b.y) && (b.owner === 1 || this.explored(b)))
-                list.push({ y: (b.ty + b.size) * TILE, e: b });
+                list.push({ y: (b.ty + b.h) * TILE, e: b });
         for (const u of w.units)
             if (!u.garrisoned && inView(u.x, u.y) && (u.owner === 1 || w.visibleTo(u))) list.push({ y: u.y, e: u });
         list.sort((a, b) => a.y - b.y);
@@ -545,9 +626,9 @@ export class Renderer {
         for (const b of w.blds) {
             if (!inView(b.x, b.y) || !(sel.has(b) || b === hover || (b.hp < w.bMax(b) && this.explored(b)))) continue;
             const off = bldOffset(b.type);
-            this.bar(c, b.x, b.ty * TILE - off.y + 10, Math.min(60, b.size * 18), b.hp / w.bMax(b), sel.has(b));
+            this.bar(c, b.x, b.ty * TILE - off.y + 10, Math.min(60, b.w * 18), b.hp / w.bMax(b), sel.has(b));
             if (!b.built)
-                this.bar(c, b.x, b.ty * TILE - off.y + 16, Math.min(60, b.size * 18), b.progress, true, '#ffd84a');
+                this.bar(c, b.x, b.ty * TILE - off.y + 16, Math.min(60, b.w * 18), b.progress, true, '#ffd84a');
         }
         // Rally points.
         for (const e of sel)
@@ -631,7 +712,7 @@ export class Renderer {
     }
 
     private drawDecal(c: C, d: Decal) {
-        const a = Math.max(0, 1 - d.t / 40);
+        const a = Math.max(0, 1 - d.t / decalLife(d));
         c.globalAlpha = a;
         if (d.kind === 'rubble') {
             const r = rng(Math.floor(d.x * 7 + d.y));
@@ -659,11 +740,12 @@ export class Renderer {
                 const k = d.t / 1.4,
                     sp = bldSprite(d.bld, this.team(d.owner ?? 0), d.age),
                     off = bldOffset(d.bld),
-                    h = sp.height * (1 - k);
+                    z = spriteSize(sp),
+                    h = z.h * (1 - k);
                 const x = d.x - s / 2 - off.x + Math.sin(d.t * 70) * 2.5 * (1 - k),
-                    y = d.y - s / 2 - off.y + sp.height * k;
+                    y = d.y - s / 2 - off.y + z.h * k;
                 c.globalAlpha = 1 - k * 0.6;
-                c.drawImage(sp, 0, 0, sp.width, h, x, y, sp.width, h);
+                c.drawImage(sp, 0, 0, sp.width, h * RES, x, y, z.w, h);
             }
         } else {
             // Topple over during the first moment, then lie still while the blood pool spreads.
@@ -713,14 +795,15 @@ export class Renderer {
         if (e instanceof Building) {
             const x = e.tx * TILE,
                 y = e.ty * TILE,
-                s = e.size * TILE,
-                k = Math.min(12, s / 4);
+                sw = e.w * TILE,
+                sh = e.h * TILE,
+                k = Math.min(12, Math.min(sw, sh) / 4);
             c.beginPath();
             for (const [cx, cy, dx, dy] of [
                 [x, y, 1, 1],
-                [x + s, y, -1, 1],
-                [x, y + s, 1, -1],
-                [x + s, y + s, -1, -1],
+                [x + sw, y, -1, 1],
+                [x, y + sh, 1, -1],
+                [x + sw, y + sh, -1, -1],
             ]) {
                 c.moveTo(cx + dx * k, cy);
                 c.lineTo(cx, cy);
@@ -785,15 +868,16 @@ export class Renderer {
             c.strokeRect(b.tx * TILE + 2, b.ty * TILE + 2, s - 4, s - 4);
             c.setLineDash([]);
             const p = b.progress,
-                h = sp.height * p;
+                z = spriteSize(sp),
+                h = z.h * p;
             if (p > 0.02) {
                 c.globalAlpha = 0.55 + p * 0.45;
-                c.drawImage(sp, 0, sp.height - h, sp.width, h, x, y + sp.height - h, sp.width, h);
+                c.drawImage(sp, 0, (z.h - h) * RES, sp.width, h * RES, x, y + z.h - h, z.w, h);
                 c.globalAlpha = 1;
             }
             c.strokeStyle = '#8d6539';
             c.lineWidth = 1.5;
-            const top = y + sp.height - Math.max(h, 18);
+            const top = y + z.h - Math.max(h, 18);
             for (const px of [b.tx * TILE + 4, (b.tx + b.size) * TILE - 4]) {
                 c.beginPath();
                 c.moveTo(px, (b.ty + b.size) * TILE);
@@ -808,13 +892,14 @@ export class Renderer {
             }
             return;
         }
-        c.drawImage(sp, x, y);
+        const z = spriteSize(sp);
+        c.drawImage(sp, x, y, z.w, z.h);
         if (b.type === 'mill') millSails(c, b.x, b.ty * TILE + SAIL_Y, (t + b.id) * 0.8);
         const hp = b.hp / this.w.bMax(b);
         if (hp < 0.7 && b.type !== 'farm') this.fire(c, b, t, hp);
         if (b.queue.length && b.queue[0].unit && b.type !== 'mill') {
             // Little busy chimney puff for production.
-            if (Math.random() < 0.02) this.w.puff(b.x - 10, b.ty * TILE - off.y + 20, '#d8d2c8', 'smoke');
+            if (Math.random() < 0.02) this.w.puff(b.x - 10, b.ty * TILE - off.y + 20, '#d8d2c8', 'smoke', Math.random);
         }
     }
 
@@ -859,9 +944,21 @@ export class Renderer {
             x = b.tx * TILE,
             y = b.ty * TILE,
             stone = b.type === 'stone_wall' || b.type === 'gate';
+        // Another wall piece of this owner on a neighbouring tile, foundations included.
         const same = (dx: number, dy: number) => {
-            const id = w.map.inside(b.tx + dx, b.ty + dy) ? w.map.occ[(b.ty + dy) * w.n + b.tx + dx] : 0;
-            return id && w.blds.some((o) => o.id === id && o.def.wall && o.owner === b.owner);
+            const x = b.tx + dx,
+                y = b.ty + dy;
+            return w.blds.some(
+                (o) =>
+                    o !== b &&
+                    !o.dead &&
+                    o.def.wall &&
+                    o.owner === b.owner &&
+                    x >= o.tx &&
+                    y >= o.ty &&
+                    x < o.tx + o.w &&
+                    y < o.ty + o.h,
+            );
         };
         const a = b.built ? 1 : 0.35 + b.progress * 0.65;
         c.globalAlpha = a;
@@ -901,12 +998,16 @@ export class Renderer {
             }
         };
         const m = 9;
+        if (b.def.gate) {
+            this.drawGate(c, b, team, stone, H);
+            c.globalAlpha = 1;
+            return;
+        }
         if (same(-1, 0)) seg(x, y + m, m + 1, TILE - 2 * m);
         if (same(1, 0)) seg(x + TILE - m - 1, y + m, m + 1, TILE - 2 * m);
         if (same(0, -1)) seg(x + m, y, TILE - 2 * m, m + 1);
         if (same(0, 1)) seg(x + m, y + TILE - m - 1, TILE - 2 * m, m + 1);
-        if (b.def.gate) this.drawGate(c, b, team, stone, same(-1, 0) || same(1, 0) || !(same(0, -1) || same(0, 1)), H);
-        else seg(x + m - 1, y + m - 1, TILE - 2 * m + 2, TILE - 2 * m + 2);
+        seg(x + m - 1, y + m - 1, TILE - 2 * m + 2, TILE - 2 * m + 2);
         if (stone && !b.def.gate) {
             c.fillStyle = team.color;
             c.fillRect(x + TILE / 2 - 2, y + m - H - 1, 4, 3);
@@ -914,48 +1015,112 @@ export class Renderer {
         c.globalAlpha = 1;
     }
 
-    // Gatehouse across the tile: two towers and doors that swing open when a friendly unit is close.
-    private drawGate(c: C, b: Building, team: Team, stone: boolean, horiz: boolean, H: number) {
+    // Gatehouse along its wall line, as in AoE2 it stands out above the wall: a tower with battlements at each
+    // end, a beam with the team's pennant across the top, and doors that swing open when a friendly unit is
+    // close. Heights always rise up the screen, whichever way the gate runs.
+    private drawGate(c: C, b: Building, team: Team, stone: boolean, H: number) {
+        const half = (Math.max(b.w, b.h) * TILE) / 2,
+            dw = half - 11, // half the doorway
+            TH = H + 16, // tower height
+            BH = H + 8; // beam height
         let open = false;
-        this.w.near(b.x, b.y, TILE * 1.3, (u) => {
+        this.w.near(b.x, b.y, half + TILE * 0.8, (u) => {
             if (this.w.ally(u.owner, b.owner)) open = true;
         });
-        c.save();
-        c.translate(b.x, b.y);
-        if (!horiz) c.rotate(Math.PI / 2);
-        const wall = stone ? '#d6cfc0' : '#b88448',
-            side = stone ? '#a69e8e' : '#8d6539';
-        for (const k of [-1, 1]) {
-            const px = k * 12;
-            c.fillStyle = 'rgba(20,30,10,0.28)';
-            c.fillRect(px - 5 + 3, -6 + 3, 10, 12);
-            c.fillStyle = side;
-            c.fillRect(px - 5, -6 - H + 12, 10, H);
-            c.fillStyle = wall;
-            c.fillRect(px - 5, -6 - H, 10, 12);
-            c.strokeStyle = 'rgba(40,30,20,0.6)';
+        const top = stone ? '#e0d9ca' : '#c39257',
+            face = stone ? '#a69e8e' : '#8d6539',
+            beam = stone ? '#8f877a' : '#7a5530',
+            line = 'rgba(40,30,20,0.6)';
+        const tower = (px: number, py: number) => {
+            c.fillStyle = 'rgba(20,30,10,0.3)';
+            c.fillRect(px - 6 + 4, py - 6 + 4, 13, 13);
+            c.fillStyle = face;
+            c.fillRect(px - 6, py + 6 - TH, 12, TH);
+            c.fillStyle = top;
+            c.fillRect(px - 6, py - 6 - TH, 12, 12);
+            c.strokeStyle = line;
             c.lineWidth = 1;
-            c.strokeRect(px - 5, -6 - H, 10, 12 + H);
-        }
-        c.fillStyle = stone ? '#8f877a' : '#7a5530';
-        c.fillRect(-7, -4 - H, 14, 5); // lintel
-        c.fillStyle = team.color;
-        c.fillRect(-3, -6 - H, 6, 3);
-        c.fillStyle = '#5b3f22';
-        c.strokeStyle = '#2e1d10';
-        if (open) {
-            for (const k of [-1, 1]) {
-                c.fillRect(k * 7 - 1, -4, 2, 9);
+            c.strokeRect(px - 6, py - 6 - TH, 12, 12 + TH);
+            c.fillStyle = face; // battlements
+            for (const [mx, my] of [
+                [-6, -6],
+                [2, -6],
+                [-6, 2],
+                [2, 2],
+            ])
+                c.fillRect(px + mx, py + my - TH - 3, 4, 4);
+            c.fillStyle = team.color;
+            c.fillRect(px - 6, py + 6 - TH, 12, 3);
+            if (stone) {
+                c.strokeStyle = 'rgba(0,0,0,0.15)';
+                for (let yy = py + 9 - TH + 4; yy < py + 6; yy += 4) {
+                    c.beginPath();
+                    c.moveTo(px - 6, yy);
+                    c.lineTo(px + 6, yy);
+                    c.stroke();
+                }
             }
-        } else {
-            c.fillRect(-7, -4, 14, 9);
-            c.strokeRect(-7, -4, 14, 9);
+        };
+        const pennant = (px: number, py: number) => {
+            c.strokeStyle = '#3a2a1c';
             c.beginPath();
-            c.moveTo(0, -4);
-            c.lineTo(0, 5);
+            c.moveTo(px, py);
+            c.lineTo(px, py - 10);
             c.stroke();
+            c.fillStyle = team.color;
+            c.beginPath();
+            c.moveTo(px, py - 10);
+            c.lineTo(px + 7, py - 8);
+            c.lineTo(px, py - 6);
+            c.fill();
+        };
+        const x = b.x,
+            y = b.y;
+        if (!b.vert) {
+            // East-west: towers left and right, the doorway facing the viewer under the beam.
+            for (const k of [-1, 1]) tower(x + k * (half - 6), y);
+            c.fillStyle = 'rgba(20,20,20,0.55)'; // the passage under the beam
+            c.fillRect(x - dw, y + 6 - BH + 6, dw * 2, BH - 6);
+            c.fillStyle = '#5b3f22';
+            c.strokeStyle = '#2e1d10';
+            if (open)
+                for (const k of [-1, 1]) {
+                    c.fillRect(x + k * dw - (k > 0 ? 3 : 0), y + 6 - BH + 6, 3, BH - 6);
+                }
+            else {
+                c.fillRect(x - dw, y + 6 - BH + 6, dw * 2, BH - 6);
+                c.strokeRect(x - dw, y + 6 - BH + 6, dw * 2, BH - 6);
+                c.beginPath();
+                for (let k = -dw + 4; k < dw; k += 4) {
+                    c.moveTo(x + k, y + 6 - BH + 6);
+                    c.lineTo(x + k, y + 6);
+                }
+                c.stroke();
+                c.fillStyle = '#3b3b3b'; // iron bands
+                c.fillRect(x - dw, y + 6 - BH + 9, dw * 2, 1.5);
+                c.fillRect(x - dw, y + 2, dw * 2, 1.5);
+            }
+            c.fillStyle = top;
+            c.fillRect(x - dw, y - 6 - BH, dw * 2, 12);
+            c.fillStyle = beam;
+            c.fillRect(x - dw, y + 6 - BH, dw * 2, 6);
+            c.strokeStyle = line;
+            c.strokeRect(x - dw, y - 6 - BH, dw * 2, 18);
+            pennant(x, y - BH);
+        } else {
+            // North-south: towers above and below, the beam between them seen from above, the doors on the ground.
+            tower(x, y - (half - 6));
+            c.fillStyle = open ? 'rgba(20,20,20,0.35)' : '#5b3f22';
+            c.fillRect(x - 2, y - dw, 4, dw * 2);
+            c.fillStyle = top;
+            c.fillRect(x - 6, y - dw - BH, 12, dw * 2);
+            c.fillStyle = beam;
+            c.fillRect(x - 6, y + dw - BH, 12, 6);
+            c.strokeStyle = line;
+            c.strokeRect(x - 6, y - dw - BH, 12, dw * 2 + 6);
+            pennant(x, y - BH);
+            tower(x, y + (half - 6));
         }
-        c.restore();
     }
 
     // Queued waypoints and patrol routes of a selected unit, as a dashed path with stops.
@@ -995,7 +1160,7 @@ export class Renderer {
         switch (r.type) {
             case 'tree':
             case 'pine': {
-                const set = this.w.map.desert ? nature.palm : r.type === 'tree' ? nature.tree : nature.pine;
+                const set = TREES[this.w.map.biome][r.type === 'tree' ? 0 : 1];
                 const sp = set[v % set.length];
                 const sway = Math.sin(t * 1.3 + r.tx * 0.7 + r.ty) * 0.6;
                 const k = 0.9 + (v % 7) / 30;
@@ -1258,20 +1423,22 @@ export class Renderer {
 
     private drawGhost(c: C, g: Ghost) {
         const team = this.team(1),
+            [fw, fh] = foot(g.kind, g.vert),
             s = BLDS[g.kind].size * TILE;
         g.tiles.forEach(([tx, ty], i) => {
             const x = tx * TILE,
                 y = ty * TILE;
             c.fillStyle = g.ok[i] ? 'rgba(120,255,120,0.22)' : 'rgba(255,80,60,0.35)';
-            c.fillRect(x, y, s, s);
+            c.fillRect(x, y, fw * TILE, fh * TILE);
             c.strokeStyle = g.ok[i] ? 'rgba(160,255,160,0.8)' : 'rgba(255,120,100,0.9)';
             c.lineWidth = 1;
-            c.strokeRect(x + 0.5, y + 0.5, s - 1, s - 1);
+            c.strokeRect(x + 0.5, y + 0.5, fw * TILE - 1, fh * TILE - 1);
             if (g.kind === 'farm' || BLDS[g.kind].wall) return;
             const sp = bldSprite(g.kind, team),
                 off = bldOffset(g.kind);
+            const z = spriteSize(sp);
             c.globalAlpha = 0.6;
-            c.drawImage(sp, x - off.x, y - off.y);
+            c.drawImage(sp, x - off.x, y - off.y, z.w, z.h);
             if (g.kind === 'mill') millSails(c, x + s / 2, y + SAIL_Y, SAIL_REST);
             c.globalAlpha = 1;
         });
@@ -1328,10 +1495,10 @@ export class Renderer {
             for (const b of w.blds) {
                 if (b.owner !== 1 && !this.explored(b)) continue;
                 c.fillStyle = w.players[b.owner].color;
-                c.fillRect(b.tx * k, b.ty * k, Math.max(3, b.size * k), Math.max(3, b.size * k));
+                c.fillRect(b.tx * k, b.ty * k, Math.max(3, b.w * k), Math.max(3, b.h * k));
                 c.strokeStyle = 'rgba(0,0,0,0.6)';
                 c.lineWidth = 0.8;
-                c.strokeRect(b.tx * k, b.ty * k, Math.max(3, b.size * k), Math.max(3, b.size * k));
+                c.strokeRect(b.tx * k, b.ty * k, Math.max(3, b.w * k), Math.max(3, b.h * k));
             }
             const d = mode === 'units' ? 3.5 : 2.5;
             for (const u of w.units) {

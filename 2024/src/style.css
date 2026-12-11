@@ -893,6 +893,7 @@ td {
 }
 .shead .sub {
     margin: 4px 0 0;
+    max-width: none;
 }
 .sbody {
     display: grid;
@@ -1058,9 +1059,6 @@ select[data-f='color'] {
     background: rgba(0, 0, 0, 0.5);
     opacity: 0.45;
 }
-.pv {
-    position: relative;
-}
 #preview {
     display: block;
     width: 100%;
@@ -1071,10 +1069,18 @@ select[data-f='color'] {
     border-radius: 6px;
     background: #0c100e;
 }
-#reroll {
+.mhead {
+    position: relative;
+}
+.mhead .tb {
     position: absolute;
-    right: 8px;
-    bottom: 8px;
+    right: 0;
+    bottom: 5px;
+    font:
+        700 13px 'Alegreya Sans',
+        system-ui,
+        sans-serif;
+    color: var(--ink);
 }
 .mdesc {
     font-size: 14px;

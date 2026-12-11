@@ -9,12 +9,8 @@
 import { launch } from './browser.mjs';
 const kind = process.argv[2],
     out = process.argv[3];
-const { page, log, ff, screen, done } = await launch(kind);
+const { page, log, check, ff, screen, done } = await launch(kind);
 const shot = (name) => page.screenshot({ path: `${out}/${kind}-${name}.png` });
-const check = (ok, what) => {
-    if (!ok) throw new Error('FAILED: ' + what);
-    log('ok:', what);
-};
 await page.waitForTimeout(500);
 
 // Tech tree from the setup screen, for the chosen civilization.
@@ -255,6 +251,14 @@ for (const want of ['Units', 'Res', 'All']) {
     await page.click('#mm-mode');
     check((await page.textContent('#mm-mode')) === want, `minimap mode button: ${want}`);
 }
+// Game speed: 1.5x, 2x and 5x, then back to 1x.
+const speeds = [];
+for (let i = 0; i < 4; i++) {
+    await page.click('#btn-speed');
+    speeds.push(await page.textContent('#btn-speed'));
+}
+check(speeds.join(' ') === '1.5x 2x 5x 1x', `game speed button cycles ${speeds.join(' ')}`);
+
 // The buttons beside the minimap do not cover it.
 const covered = await page.evaluate(() => {
     const m = document.getElementById('minimap').getBoundingClientRect();
@@ -438,4 +442,24 @@ check(
     `tributes in a row merge into one note (${merged.lines[0]})`,
 );
 check(merged.after.includes('Test alert'), 'an alert is not pushed out by later notes');
+
+// The view scrolls past the map, into black, until a map edge reaches the middle of the screen.
+const edges = await page.evaluate(() => {
+    const g = window.game,
+        c = g.cam,
+        N = g.w.n * 32,
+        mid = () => ({ x: c.x + c.w / c.z / 2, y: c.y + (40 + (c.h - 168 - 40) / 2) / c.z });
+    c.z = 1;
+    c.x = c.y = -1e5;
+    g.clampCam();
+    const tl = mid();
+    c.x = c.y = 1e5;
+    g.clampCam();
+    const br = mid();
+    return { tl, br, N };
+});
+check(
+    Math.abs(edges.tl.x) < 2 && Math.abs(edges.br.x - edges.N) < 2 && Math.abs(edges.tl.y) < 2 && Math.abs(edges.br.y - edges.N) < 2,
+    `scrolling stops with a map edge at the middle of the screen (${Math.round(edges.tl.x)}, ${Math.round(edges.br.x)} of ${edges.N})`,
+);
 await done();

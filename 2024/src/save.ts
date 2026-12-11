@@ -20,7 +20,7 @@ const PROTOS: Record<string, object> = {
     GameMap: GameMap.prototype,
     AI: AI.prototype,
 };
-const SKIP: Record<string, readonly string[]> = { GameMap: GameMap.TRANSIENT, World: ['listeners', 'hash'] };
+const SKIP: Record<string, readonly string[]> = { GameMap: GameMap.TRANSIENT, World: ['listeners', 'hash', 'resGrid'] };
 const TYPED: Record<string, new (b: ArrayBuffer) => ArrayBufferView> = {
     Uint8Array,
     Int32Array,

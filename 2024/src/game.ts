@@ -8,7 +8,7 @@ import { AI } from './ai';
 import { Sound } from './audio';
 import { AGES, BLDS, BldKind, CIVS, RES, Res, TECHS, TILE, trainsAt } from './defs';
 import { $, esc, fmt, RES_ICON } from './dom';
-import { Building, Ent, Resource, Unit } from './entities';
+import { Building, Ent, foot, Resource, Unit } from './entities';
 import { drawGraph, Graph } from './graph';
 import { Hud } from './hud';
 import { bindInput } from './input';
@@ -59,6 +59,7 @@ export class Game {
     pan: { x: number; y: number; cx: number; cy: number } | null = null;
     keys = new Set<string>();
     paused = false;
+    watching = false; // the game is over for us, and we look on as the others play on
     speed = 1;
     running = false;
     pings: { x: number; y: number; t: number }[] = [];
@@ -146,6 +147,7 @@ export class Game {
         this.amove = this.patrol = false;
         this.page = 'main';
         this.paused = false;
+        this.watching = w.over; // a game saved after its end goes on being looked at
         this.pings = [];
         this.tribs = {};
         this.running = true;
@@ -161,7 +163,7 @@ export class Game {
         const data = await compress(
             snapshot({ w, ais: this.ais, ui: { cam: { x: c.x, y: c.y, z: c.z }, groups: [...this.groups] } }),
         );
-        const name = `${CIVS[w.players[1].civ].name} on ${MAPS[w.cfg.map].name}, ${fmt(w.time)}`;
+        const name = `${CIVS[w.players[1].civ].name} on ${MAPS[w.cfg.map]?.name ?? w.cfg.map}, ${fmt(w.time)}`; // a removed map in an old save keeps its key
         try {
             storeSave(name, data);
             this.note('Game saved.', 'gold');
@@ -246,8 +248,23 @@ export class Game {
         return x > c.x - 40 && y > c.y - 40 && x < c.x + c.w / c.z + 40 && y < c.y + c.h / c.z + 40;
     }
 
+    // How loud a sound at a world spot plays: full in the middle of the view, half at its edge, none off it.
+    private heard(x: number, y: number) {
+        if (!this.onScreen(x, y)) return 0;
+        const c = this.cam,
+            hw = c.w / c.z / 2,
+            hh = c.h / c.z / 2,
+            d = Math.max(Math.abs(x - c.x - hw) / hw, Math.abs(y - c.y - hh) / hh);
+        return 1 - 0.5 * Math.min(1, d);
+    }
+
     onEvent(e: GameEvent) {
-        const s = this.snd;
+        const w = this.w,
+            s = this.snd,
+            at = (x: number, y: number, kind: string) => {
+                const l = this.heard(x, y);
+                if (l) s.play(kind, l);
+            };
         switch (e.type) {
             case 'attacked':
                 if (e.owner === 1) {
@@ -316,24 +333,25 @@ export class Game {
                     );
                 break;
             case 'death':
-                if (!this.onScreen(e.x, e.y)) break;
-                if (e.e instanceof Building) s.play('collapse');
-                else if (e.e instanceof Unit) s.play('death');
+                if (e.e instanceof Building || e.e instanceof Unit)
+                    at(e.x, e.y, e.e instanceof Building ? 'collapse' : 'death');
                 break;
             case 'hit':
-                if (this.onScreen(e.x, e.y)) s.play(e.melee ? 'sword' : 'boom');
+                at(e.x, e.y, e.melee ? 'sword' : 'boom');
                 break;
             case 'shoot':
-                if (this.onScreen(e.x, e.y)) s.play('arrow');
+                at(e.x, e.y, 'arrow');
                 break;
             case 'gather':
-                if (e.u.owner === 1 && this.onScreen(e.u.x, e.u.y))
-                    s.play(
+                if (e.u.owner === 1)
+                    at(
+                        e.u.x,
+                        e.u.y,
                         e.res === 'wood' ? 'wood' : e.res === 'food' ? 'food' : e.u.task === 'build' ? 'build' : 'mine',
                     );
                 break;
             case 'convert':
-                if (this.onScreen(e.x, e.y)) s.play('convert');
+                at(e.x, e.y, 'convert');
                 if (e.owner === 1) this.note('One of your units has been converted!', 'red');
                 break;
             case 'defeated': {
@@ -347,7 +365,8 @@ export class Game {
             }
             case 'end':
                 s.play(e.win ? 'win' : 'lose');
-                setTimeout(() => this.gameOver(e.win, e.reason), 1200);
+                // Not if this game was left (quit or another loaded) in the meantime.
+                setTimeout(() => this.w === w && this.running && this.gameOver(e.win, e.reason), 1200);
                 break;
         }
     }
@@ -411,8 +430,9 @@ export class Game {
     frame(dt: number) {
         this.t += dt;
         const w = this.w;
-        if (this.running && !this.paused && !w.over) {
-            const steps = this.speed > 1 ? 2 : 1;
+        if (this.running && !this.paused && (!w.over || this.watching)) {
+            // No step longer than a normal frame's, however fast the game runs.
+            const steps = Math.ceil(this.speed);
             const sdt = (dt * this.speed) / steps;
             for (let i = 0; i < steps; i++) {
                 for (const a of this.ais) a.update(sdt);
@@ -429,9 +449,12 @@ export class Game {
                 this.cam.y = w.n * TILE * 0.25;
             }
         }
-        if (this.running) this.scroll(dt);
+        if (this.running && !this.paused && (!w.over || this.watching)) this.scroll(dt);
         this.pings = this.pings.filter((p) => this.t - p.t < 4);
-        for (const e of [...this.sel]) if (e.dead || (e instanceof Unit && e.garrisoned)) this.sel.delete(e);
+        // Gone, inside a building, or an enemy (or animal) that walked out of sight.
+        for (const e of [...this.sel])
+            if (e.dead || (e instanceof Unit && (e.garrisoned || (e.owner !== 1 && !w.visibleTo(e)))))
+                this.sel.delete(e);
         this.updateHover();
         this.r.draw(this.ctx, this.cam, this.t, this.sel, this.hover, this.ghost());
         if (this.drag && this.running) {
@@ -443,7 +466,6 @@ export class Game {
             this.ctx.strokeRect(this.drag.x + 0.5, this.drag.y + 0.5, m.x - this.drag.x, m.y - this.drag.y);
         }
         if (!this.running) return;
-        this.snd.tick(dt);
         const ms = this.mini.clientWidth;
         // Sized while the HUD was hidden (setup screen): match the buffer to what is shown now.
         if (ms && ms !== this.miniPx) this.resize();
@@ -482,7 +504,7 @@ export class Game {
         return clamp(Math.max(c.w / N, (c.h - PANEL_H - 40) / N), 0.35, 1);
     }
 
-    // Keep the map on screen; when the view is larger than the map, center it instead of pinning it to a corner.
+    // The view may go past the map, black beyond it, until a map edge reaches the middle of the screen.
     clampCam() {
         const c = this.cam,
             N = this.w.n * TILE;
@@ -490,8 +512,8 @@ export class Game {
         const vw = c.w / c.z,
             vh = (c.h - PANEL_H - 40) / c.z,
             top = 40 / c.z;
-        c.x = vw >= N + 120 ? (N - vw) / 2 : clamp(c.x, -60, N - vw + 60);
-        c.y = vh >= N + 120 ? (N - vh) / 2 - top : clamp(c.y, -top - 60, N - vh - top + 60);
+        c.x = clamp(c.x, -vw / 2, N - vw / 2);
+        c.y = clamp(c.y, -top - vh / 2, N - top - vh / 2);
     }
 
     centerOn(x: number, y: number) {
@@ -521,9 +543,8 @@ export class Game {
         for (const b of w.blds) {
             if (b.owner !== 1 && !this.r.explored(b)) continue;
             const x0 = b.tx * TILE,
-                y0 = b.ty * TILE - (b.size === 1 ? 30 : 12),
-                s = b.size * TILE;
-            if (x >= x0 && x <= x0 + s && y >= y0 && y <= b.ty * TILE + s) return b;
+                y0 = b.ty * TILE - (b.size === 1 ? 30 : 12);
+            if (x >= x0 && x <= x0 + b.w * TILE && y >= y0 && y <= (b.ty + b.h) * TILE) return b;
         }
         for (const r of w.res) {
             if (r.animal) {
@@ -594,12 +615,14 @@ export class Game {
     ghost(): Ghost | null {
         if (!this.placing || !this.running || !this.mouse.in) return null;
         const k = this.placing.kind,
-            s = BLDS[k].size;
-        const p = this.world(this.mouse.x, this.mouse.y);
-        const tx = Math.floor(p.x / TILE - s / 2 + 0.5),
-            ty = Math.floor(p.y / TILE - s / 2 + 0.5);
+            p = this.world(this.mouse.x, this.mouse.y);
+        // A gate turns to run along the wall under the cursor.
+        const vert = !!BLDS[k].gate && this.w.gateVert(Math.floor(p.x / TILE), Math.floor(p.y / TILE), 1),
+            [fw, fh] = foot(k, vert);
+        const tx = Math.floor(p.x / TILE - fw / 2 + 0.5),
+            ty = Math.floor(p.y / TILE - fh / 2 + 0.5);
         const tiles = this.placing.start ? this.wallLine(this.placing.start, [tx, ty]) : [[tx, ty] as [number, number]];
-        return { kind: k, tiles, ok: tiles.map(([x, y]) => this.w.canPlace(k, x, y, 1)) };
+        return { kind: k, tiles, vert, ok: tiles.map(([x, y]) => this.w.canPlace(k, x, y, 1, vert)) };
     }
 
     beginPlace(kind: BldKind) {
@@ -623,7 +646,7 @@ export class Game {
         g.tiles.forEach(([tx, ty], i) => {
             if (!g.ok[i]) return;
             // The builders start on the first piece (or queue it after earlier shift-placed work) and queue the rest of a wall line.
-            const b = this.w.place(1, g.kind, tx, ty, []);
+            const b = this.w.place(1, g.kind, tx, ty, [], g.vert);
             if (typeof b === 'string') {
                 error ||= b;
                 return;

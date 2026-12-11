@@ -35,7 +35,6 @@
                 <button class="tb" id="btn-tech" title="Technology tree (F2)">Tech tree</button>
                 <button class="tb" id="btn-score" title="Scores (F4)">Scores</button>
                 <button class="tb" id="btn-speed" title="Game speed">1x</button>
-                <button class="tb" id="btn-music" title="Music">Music</button>
                 <button class="tb" id="btn-sound" title="Sound effects">Sound</button>
                 <button class="tb" id="btn-menu" title="Pause (P)">Menu</button>
             </header>
@@ -96,44 +95,63 @@
                         <button class="tb" id="tt-setup">Tech tree</button>
                     </section>
                     <section class="mapcol">
-                        <h2>Map</h2>
-                        <div class="pv">
-                            <canvas id="preview"></canvas
-                            ><button id="reroll" class="tb" title="Generate a new map with these settings">
+                        <h2 class="mhead">
+                            Map<button id="reroll" class="tb" title="Generate a new map with these settings">
                                 New map
                             </button>
-                        </div>
+                        </h2>
+                        <canvas id="preview"></canvas>
                         <p id="map-desc" class="mdesc"></p>
                         <div class="opts">
                             <label
                                 >Map<select id="o-map">
-                                    <option value="arabia" selected>Arabia</option>
-                                    <option value="black_forest">Black Forest</option>
-                                    <option value="gold_rush">Gold Rush</option>
-                                    <option value="arena">Arena</option>
-                                    <option value="highland">Highland</option>
-                                    <option value="rivers">Rivers</option>
-                                    <option value="baltic">Baltic</option>
-                                    <option value="oasis">Oasis</option>
-                                    <option value="mediterranean">Mediterranean</option>
-                                    <option value="lakes">Lakeland</option>
-                                    <option value="fortress">Fortress</option>
-                                    <option value="nomad">Nomad</option>
-                                    <option value="continental">Continental</option>
-                                    <option value="islands">Islands</option>
-                                    <option value="team_islands">Team Islands</option>
-                                    <option value="archipelago">Archipelago</option>
-                                    <option value="random">Random</option>
+                                    <optgroup label="Random Maps">
+                                        <option value="arabia" selected>Arabia</option>
+                                        <option value="black_forest">Black Forest</option>
+                                        <option value="gold_rush">Gold Rush</option>
+                                        <option value="highland">Highland</option>
+                                        <option value="rivers">Rivers</option>
+                                        <option value="baltic">Baltic</option>
+                                        <option value="oasis">Oasis</option>
+                                        <option value="mediterranean">Mediterranean</option>
+                                        <option value="lakes">Lakeland</option>
+                                        <option value="tundra">Tundra</option>
+                                        <option value="fortress">Fortress</option>
+                                        <option value="nomad">Nomad</option>
+                                        <option value="continental">Continental</option>
+                                        <option value="islands">Islands</option>
+                                        <option value="team_islands">Team Islands</option>
+                                        <option value="archipelago">Archipelago</option>
+                                        <option value="random">Random</option>
+                                    </optgroup>
+                                    <optgroup label="Real Maps">
+                                        <option value="europe">Europe</option>
+                                        <option value="britain">Britain</option>
+                                        <option value="scandinavia">Scandinavia</option>
+                                        <option value="low_countries">Low Countries</option>
+                                        <option value="central_europe">Central Europe</option>
+                                        <option value="france">France</option>
+                                        <option value="iberia">Iberia</option>
+                                        <option value="italy">Italy</option>
+                                        <option value="byzantium">Byzantium</option>
+                                        <option value="africa">Africa</option>
+                                        <option value="asia">Asia</option>
+                                        <option value="holy_land">Holy Land</option>
+                                        <option value="china">China</option>
+                                        <option value="japan">Japan</option>
+                                    </optgroup>
                                 </select></label
                             >
                             <label
                                 >Map size<select id="o-size">
                                     <option value="auto" selected>Auto</option>
-                                    <option value="tiny">Tiny</option>
-                                    <option value="small">Small</option>
-                                    <option value="medium">Medium</option>
-                                    <option value="large">Large</option>
-                                    <option value="huge">Huge</option>
+                                    <option value="fixed" hidden>Fixed (256&times;256)</option>
+                                    <option value="tiny">Tiny (96&times;96)</option>
+                                    <option value="small">Small (120&times;120)</option>
+                                    <option value="medium">Medium (144&times;144)</option>
+                                    <option value="large">Large (176&times;176)</option>
+                                    <option value="huge">Huge (208&times;208)</option>
+                                    <option value="giant">Giant (256&times;256)</option>
                                 </select></label
                             >
                             <label

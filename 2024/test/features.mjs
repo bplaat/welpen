@@ -9,7 +9,7 @@
 import { launch } from './browser.mjs';
 const kind = process.argv[2],
     out = process.argv[3];
-const { page, log, ff, screen, done } = await launch(kind);
+const { page, log, check, ff, screen, done } = await launch(kind);
 await page.waitForTimeout(500);
 for (const m of ['rivers', 'baltic']) {
     await page.selectOption('#o-map', m);
@@ -67,7 +67,7 @@ await ff(60);
 const walls = await page.evaluate(
     () => window.game.w.blds.filter((b) => b.owner === 1 && b.type === 'palisade' && b.built).length,
 );
-log('palisade tiles built', walls);
+check(walls >= wall.y1 - wall.y0 - 1, `a dragged palisade line gets built (${walls} tiles)`);
 await page.evaluate(() => {
     const g = window.game;
     g.select(g.w.units.filter((u) => u.owner === 1 && u.type === 'villager').slice(0, 3), false);
@@ -86,7 +86,7 @@ const gate = await page.evaluate((w) => {
     const g = window.game.w.blds.find((b) => b.type === 'palisade_gate');
     return g && { built: g.built, tx: g.tx, ty: g.ty };
 }, wall);
-log('gate', JSON.stringify(gate));
+check(gate?.built && gate.tx === wall.x, 'a gate is built into the wall line');
 // A friendly unit walks through the gate; an enemy unit has to go around (or can't get in).
 const pass = await page.evaluate((wl) => {
     const g = window.game,
@@ -111,15 +111,10 @@ const pass = await page.evaluate((wl) => {
         foePath: foe.path.length,
     };
 }, wall);
-log(
-    'friendly passes in',
-    pass.meThrough,
-    's; enemy used the gate',
-    pass.foeThroughGate,
-    '; enemy offset from wall (tiles)',
-    pass.foeX,
+check(
+    pass.meThrough >= 0 && !pass.foeThroughGate,
+    `the gate lets friendly units through (${pass.meThrough}s) and keeps the enemy out`,
 );
-if (pass.meThrough < 0 || pass.foeThroughGate) throw new Error('FAILED: the gate must let only friendly units through');
 await page.evaluate((wl) => {
     const g = window.game;
     g.sel.clear();
@@ -170,21 +165,30 @@ const tr = await page.evaluate(() => {
     g.centerOn((t.x + foe.x) / 2, (t.y + foe.y) / 2);
     return { foe: { x: foe.x, y: foe.y, hp: foe.hp } };
 });
-log('trebuchet trained', !!tr);
+check(!!tr, 'the castle trains a trebuchet');
 await page.waitForTimeout(300);
 const fs = await screen(tr.foe.x, tr.foe.y);
 await page.mouse.click(fs.x, fs.y, { button: 'right' });
 await ff(4);
 await page.waitForTimeout(200);
 await page.screenshot({ path: `${out}/${kind}-treb-deploying.png` });
-await ff(30);
-const after = await page.evaluate(() => {
-    const w = window.game.w,
-        t = w.units.find((u) => u.owner === 1 && u.type === 'trebuchet'),
-        foe = w.blds.find((b) => b.owner === 2 && b.type === 'town_center');
-    return { deploy: t?.deploy, order: t?.order.type, tcHp: foe ? Math.round(foe.hp) : 'destroyed' };
-});
-log('trebuchet after 34s', JSON.stringify(after), 'TC hp before', Math.round(tr.foe.hp));
+// The enemy AI may come for it: note whether it set up and how much it hurt the Town Center meanwhile.
+const after = { deployed: false, minHp: tr.foe.hp };
+for (let k = 0; k < 15; k++) {
+    await ff(2);
+    const now = await page.evaluate(() => {
+        const w = window.game.w,
+            t = w.units.find((u) => u.owner === 1 && u.type === 'trebuchet'),
+            foe = w.blds.find((b) => b.owner === 2 && b.type === 'town_center');
+        return { deploy: t?.deploy ?? 0, hp: foe ? foe.hp : 0 };
+    });
+    after.deployed ||= now.deploy === 1;
+    after.minHp = Math.min(after.minHp, now.hp);
+}
+check(
+    after.deployed && after.minHp < tr.foe.hp,
+    `the trebuchet sets up and hits the Town Center (hp ${Math.round(tr.foe.hp)} -> ${Math.round(after.minHp)})`,
+);
 await page.waitForTimeout(300);
 await page.screenshot({ path: `${out}/${kind}-treb.png` });
 
@@ -210,5 +214,5 @@ const vil = await page.evaluate(() => {
         v = w.units.filter((u) => u.owner === 1 && u.type === 'villager').pop();
     return { order: v.order.type, task: v.task };
 });
-log('rallied villager', JSON.stringify(vil));
+check(vil.task === 'gold', `a villager rallied onto a gold mine goes mining (${vil.order}, ${vil.task})`);
 await done();

@@ -8,7 +8,7 @@
 import { launch } from './browser.mjs';
 const kind = process.argv[2],
     out = process.argv[3];
-const { page, log, ff, screen, done } = await launch(kind);
+const { page, log, check, ff, screen, done } = await launch(kind);
 await page.waitForTimeout(500);
 for (const m of ['islands', 'team_islands', 'archipelago', 'continental']) {
     await page.selectOption('#o-map', m);
@@ -75,7 +75,7 @@ const dock = await page.evaluate(() => {
     const d = window.game.w.blds.find((b) => b.owner === 1 && b.type === 'dock');
     return d && { built: d.built, id: d.id };
 });
-log('dock', JSON.stringify(dock));
+check(dock?.built, 'a villager builds a dock on the shore');
 // Train a transport and a galley from the dock card.
 await page.evaluate(() => {
     const g = window.game;
@@ -83,7 +83,7 @@ await page.evaluate(() => {
 });
 await page.waitForTimeout(150);
 const names = await page.evaluate(() => window.game.hud.btns.filter(Boolean).map((b) => b.name));
-log('dock card', names.join(' | '));
+check(names.includes('Transport Ship') && names.includes('Fishing Ship'), `dock card: ${names.join(' | ')}`);
 await page.keyboard.press('w');
 await page.keyboard.press('e');
 await page.keyboard.press('q');
@@ -106,7 +106,7 @@ const plan = await page.evaluate(() => {
         galleys: w.units.filter((u) => u.owner === 1 && u.type === 'galley').length,
     };
 });
-log('ships trained', JSON.stringify(plan));
+check(!!plan.ship, 'the dock trains a transport ship');
 await page.waitForTimeout(200);
 const s2 = await screen(plan.ship.x, plan.ship.y);
 await page.mouse.click(s2.x, s2.y, { button: 'right' });
@@ -114,7 +114,7 @@ await ff(30);
 const aboard = await page.evaluate(
     () => window.game.w.units.find((u) => u.owner === 1 && u.type === 'transport_ship').cargo.length,
 );
-log('aboard after right-click', aboard);
+check(aboard === 5, `right-clicking the transport puts the squad aboard (${aboard} of 5)`);
 await page.evaluate(() => {
     const g = window.game,
         s = g.w.units.find((u) => u.owner === 1 && u.type === 'transport_ship');
@@ -140,7 +140,7 @@ for (let k = 0; k < 12 && !landed; k++) {
         ).length;
     });
 }
-log('militia landed on enemy island', landed);
+check(landed === 5, `right-clicking the enemy shore lands them there (${landed} of 5)`);
 await page.evaluate(() => {
     const g = window.game,
         s = g.w.units.find((u) => u.owner === 1 && u.type === 'transport_ship');

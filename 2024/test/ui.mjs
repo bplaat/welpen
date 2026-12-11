@@ -8,7 +8,7 @@
 import { launch } from './browser.mjs';
 const kind = process.argv[2],
     out = process.argv[3];
-const { page, log, done } = await launch(kind);
+const { page, log, check, done } = await launch(kind);
 await page.waitForTimeout(800);
 // Configure an 8 player 4v4 like a user would: pick types, teams and a civ.
 await page.selectOption('[data-s="0"] [data-f="civ"]', 'teutons');
@@ -23,13 +23,15 @@ for (const m of [
     'arabia',
     'black_forest',
     'gold_rush',
-    'arena',
     'highland',
     'oasis',
     'mediterranean',
     'lakes',
     'fortress',
     'nomad',
+    'low_countries',
+    'scandinavia',
+    'europe',
 ]) {
     await page.selectOption('#o-map', m);
     await page.waitForTimeout(400);
@@ -55,6 +57,16 @@ log(
 await page.screenshot({ path: `${out}/${kind}-start.png` });
 // Zoom all the way out with the wheel; the view must stay filled with map.
 await page.mouse.move(720, 400);
+// A wheel notch zooms as far in one step as in the many small ones a smooth-scrolling mouse sends.
+const zoomed = async (steps) => {
+    await page.evaluate(() => (window.game.cam.z = 1));
+    for (let i = 0; i < steps; i++) await page.mouse.wheel(0, -100 / steps);
+    await page.waitForTimeout(100);
+    return page.evaluate(() => window.game.cam.z);
+};
+const notch = await zoomed(1),
+    smooth = await zoomed(20);
+check(Math.abs(notch - 1.12) < 0.01 && Math.abs(smooth - notch) < 0.01, `wheel zoom: a notch ${notch}, smoothed ${smooth}`);
 for (let i = 0; i < 25; i++) {
     await page.mouse.wheel(0, 240);
     await page.waitForTimeout(25);
@@ -62,9 +74,9 @@ for (let i = 0; i < 25; i++) {
 await page.waitForTimeout(600);
 const cam = await page.evaluate(() => {
     const g = window.game;
-    return { ...g.cam, N: g.w.n * 32 };
+    return { ...g.cam, min: g.minZoom() };
 });
-log('zoomed out cam', JSON.stringify(cam));
+check(Math.abs(cam.z - cam.min) < 1e-6, `zooming out stops at the minimum (${cam.z})`);
 await page.screenshot({ path: `${out}/${kind}-zoomout.png` });
 // Play forward with the AI steering player 1 too.
 const st = await page.evaluate(() => {
@@ -90,7 +102,7 @@ const st = await page.evaluate(() => {
         wolves: w.units.filter((u) => u.type === 'wolf').length,
     };
 });
-log('after 14m', JSON.stringify(st));
+check(st.t >= 14 * 60 - 1 || st.over, `8 AIs play 14 minutes (${JSON.stringify(st)})`);
 await page.waitForTimeout(700);
 await page.screenshot({ path: `${out}/${kind}-town.png` });
 // Market: give gold, build one instantly and press buy/sell via hotkeys.
@@ -123,7 +135,11 @@ const after = await page.evaluate(() => {
     const p = window.game.w.players[1];
     return { gold: Math.round(p.res.gold), food: Math.round(p.res.food), price: Math.round(p.price.food) };
 });
-log('market', JSON.stringify(trade), '->', JSON.stringify(after));
+check(
+    // The game runs on: a villager may drop off some food meanwhile.
+    after.gold < trade.gold && after.food - trade.food >= 100 && after.food - trade.food < 130 && after.price > 100,
+    `buying food at the market by hotkey (${JSON.stringify(trade)} -> ${JSON.stringify(after)})`,
+);
 await page.hover('#cmds [data-i="0"]');
 await page.waitForTimeout(300);
 await page.screenshot({ path: `${out}/${kind}-market.png` });
@@ -133,5 +149,5 @@ await page.keyboard.press('p');
 await page.waitForTimeout(200);
 await page.click('#quit');
 await page.waitForTimeout(500);
-log('back on setup', await page.isVisible('#menu'));
+check(await page.isVisible('#menu'), 'the pause menu leads back to the setup screen');
 await done();

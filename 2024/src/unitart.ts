@@ -886,31 +886,84 @@ function drawTrebuchet(c: C, team: Team, deploy: number, cd: number) {
         c.fillRect(-6, -4, 6, 8);
         return;
     }
+    // One throw over the reload (cd: 1 just fired .. 0 loaded): the arm whips over the top, wobbles, is winched
+    // back down, and a stone is put in the sling. Seen from above, a raised arm looks shorter, its tip bigger,
+    // and its shadow falls further off.
     const k = (deploy - 0.5) * 2,
-        swing = cd > 0.85 ? (1 - cd) / 0.15 : 0; // arm flips forward right after a shot
+        ease = (x: number) => x * x * (3 - 2 * x),
+        T0 = -0.3, // cocked: throwing end low at the back
+        T1 = 2.6; // thrown: over the top and down in front
+    let th = T0;
+    if (deploy >= 1) {
+        if (cd > 0.9) th = T0 + (T1 - T0) * (1 - ((cd - 0.9) / 0.1) ** 3);
+        else if (cd > 0.78) {
+            const p = (0.9 - cd) / 0.12;
+            th = T1 + Math.sin(p * Math.PI * 3) * 0.3 * (1 - p);
+        } else if (cd > 0.15) th = T1 + (T0 - T1) * ease((0.78 - cd) / 0.63);
+    }
+    const lift = Math.max(0, Math.sin(th)),
+        tip = -26 * k * Math.cos(th),
+        cw = 10 * k * Math.cos(th);
+    // Dust kicked up as the counterweight drops.
+    if (deploy >= 1 && cd > 0.9) {
+        const p = (1 - cd) / 0.1;
+        c.strokeStyle = `rgba(150,130,100,${0.5 * (1 - p)})`;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.ellipse(0, 0, 10 + p * 14, 7 + p * 10, 0, 0, 7);
+        c.stroke();
+    }
+    // A-frame uprights and the axle across them.
     c.fillStyle = '#7a5530';
-    c.fillRect(-3, -12 * k, 6, 24 * k);
-    c.strokeRect(-3, -12 * k, 6, 24 * k);
-    c.save();
-    c.rotate((-0.5 + swing * 1.6) * k);
-    c.fillStyle = '#8d6539';
-    c.fillRect(-26 * k, -1.8, 40 * k, 3.6);
-    c.strokeRect(-26 * k, -1.8, 40 * k, 3.6);
+    c.strokeStyle = '#2e1d10';
+    c.lineWidth = 1;
+    for (const y of [-7, 4]) {
+        c.fillRect(-3, y, 6, 3 * k);
+        c.strokeRect(-3, y, 6, 3 * k);
+    }
+    // The arm's shadow on the ground, then the arm itself.
+    const off = 2 + lift * 5;
+    c.strokeStyle = 'rgba(0,0,0,0.25)';
+    c.lineWidth = 3;
+    c.beginPath();
+    c.moveTo(cw + off, off);
+    c.lineTo(tip + off, off);
+    c.stroke();
+    c.strokeStyle = '#8d6539';
+    c.lineWidth = 3.6;
+    c.beginPath();
+    c.moveTo(cw, 0);
+    c.lineTo(tip, 0);
+    c.stroke();
+    c.strokeStyle = '#2e1d10';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.arc(0, 0, 2.2, 0, 7);
+    c.stroke();
+    // Counterweight: drops as the arm throws, so it looks a little smaller then.
+    const box = 1 + Math.sin(-th) * 0.2;
     c.fillStyle = '#5b5b5b';
-    c.fillRect(10 * k, -5, 7, 10);
-    c.strokeRect(10 * k, -5, 7, 10);
+    c.fillRect(cw - 3.5 * box, -5 * box, 7 * box, 10 * box);
+    c.strokeRect(cw - 3.5 * box, -5 * box, 7 * box, 10 * box);
+    // Sling from the tip; it trails behind the swing and holds a stone once reloaded.
+    const sling = tip - 9 * k * Math.cos(th - 1.1),
+        sy = 3 + lift * 2;
     c.strokeStyle = '#d9c08a';
     c.beginPath();
-    c.moveTo(-26 * k, 0);
-    c.lineTo(-30 * k, 4);
+    c.moveTo(tip, 0);
+    c.lineTo(sling, sy);
     c.stroke();
-    if (cd < 0.85) {
+    c.fillStyle = '#6b4a2b';
+    c.beginPath();
+    c.arc(tip, 0, 1.6 + lift * 1.6, 0, 7);
+    c.fill();
+    if (deploy >= 1 && cd < 0.15) {
         c.fillStyle = '#8a8580';
         c.beginPath();
-        c.arc(-30 * k, 5, 2.6, 0, 7);
+        c.arc(sling, sy, 2.6, 0, 7);
         c.fill();
+        c.stroke();
     }
-    c.restore();
 }
 
 // Seen from above, trunk forward: grey bulk, ears, tusks and a howdah in team colors.

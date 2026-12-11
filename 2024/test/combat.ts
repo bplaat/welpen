@@ -22,7 +22,14 @@ const w = new World({
     victory: 'conquest',
 });
 for (const u of w.units) u.dead = true;
-const x = 30 * 32,
+// An open stretch of ground (no trees, mines or animals in the way) for the archer and the target's runs.
+const open = (tx: number, ty: number) => {
+    for (let dy = -6; dy <= 6; dy++) for (let dx = -2; dx <= 6; dx++) if (!w.map.free(tx + dx, ty + dy)) return false;
+    return true;
+};
+let tx = 30;
+while (!open(tx, 30)) tx++;
+const x = tx * 32,
     y = 30 * 32;
 
 function trial(move: (k: Unit, i: number) => void, ballistics: boolean) {

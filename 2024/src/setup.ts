@@ -6,7 +6,7 @@
 
 import { CIVS, COLORS, UNITS } from './defs';
 import { $, esc } from './dom';
-import { MAPS, NAVAL } from './map';
+import { BIOMES, MAPS, NAVAL } from './map';
 import { Settings, Slot, World } from './world';
 
 const AI_NAMES = [
@@ -19,7 +19,8 @@ const AI_NAMES = [
     'Empress Theodora',
     'Lord Percival',
 ];
-const SIZES: Record<string, number> = { tiny: 80, small: 100, medium: 120, large: 144, huge: 168 };
+const SIZES: Record<string, number> = { tiny: 96, small: 120, medium: 144, large: 176, huge: 208, giant: 256 };
+const REAL_SIZE = SIZES.giant; // a real map is one fixed picture of the area (shown in the "Fixed" size option)
 const DIFFS = ['Easy', 'Standard', 'Hard'];
 
 // 'human' | 'closed' | AI difficulty 0..2
@@ -53,14 +54,22 @@ export function defaultSetup() {
 }
 export type SetupState = ReturnType<typeof defaultSetup>;
 
+// The map to play (Random picks a random map, not a real one) and its size in tiles.
+const mapOf = (st: SetupState) => {
+    const keys = Object.keys(MAPS).filter((k) => !MAPS[k].real);
+    return st.map === 'random' ? keys[st.seed % keys.length] : st.map;
+};
+const autoSize = (map: string, players: number) =>
+    MAPS[map].real
+        ? REAL_SIZE
+        : (players <= 2 ? 120 : players <= 4 ? 144 : players <= 6 ? 176 : 200) + (NAVAL.has(map) ? 16 : 0);
+
 export function settingsOf(st: SetupState): Settings {
     const r = Math.random;
     const active = st.slots.filter((x) => x.type !== 'closed');
     const pick = <T>(a: T[]) => a[Math.floor(r() * a.length)];
-    const mapKeys = Object.keys(MAPS);
-    const map = st.map === 'random' ? mapKeys[st.seed % mapKeys.length] : st.map;
-    const n = active.length;
-    const size = SIZES[st.size] ?? (n <= 2 ? 96 : n <= 4 ? 120 : n <= 6 ? 140 : 160) + (NAVAL.has(map) ? 16 : 0);
+    const map = mapOf(st);
+    const size = (!MAPS[map].real && SIZES[st.size]) || autoSize(map, active.length);
     let ai = 0;
     const slots: Slot[] = active.map((x) => ({
         human: x.type === 'human',
@@ -127,7 +136,7 @@ export function drawPreview(w: World, mini: HTMLCanvasElement, st: SetupState) {
     }
     const m = MAPS[w.cfg.map];
     $('map-desc').innerHTML =
-        `<b>${esc(m.name)}</b> &middot; ${w.n}&times;${w.n} &middot; ${w.active().length} players<br>${esc(m.desc)}`;
+        `<b>${esc(m.name)}</b> &middot; ${BIOMES[w.map.biome]} &middot; ${w.n}&times;${w.n} &middot; ${w.active().length} players<br>${esc(m.desc)}`;
 }
 // Build the player table of the setup screen.
 export function renderSetup(st: SetupState) {
@@ -156,6 +165,13 @@ export function renderSetup(st: SetupState) {
         : `Pick a civilization to see its bonuses. Random picks one for you at the start.`;
     const n = st.slots.filter((x) => x.type !== 'closed').length;
     ($('start') as HTMLButtonElement).disabled = n < 2;
+    // Real maps have their own size; Auto shows what it comes to.
+    const size = $('o-size') as HTMLSelectElement,
+        real = !!MAPS[st.map]?.real,
+        auto = autoSize(mapOf(st), n);
+    size.disabled = real;
+    size.value = real ? 'fixed' : st.size;
+    size.options[0].textContent = `Auto (${auto}\u00d7${auto})`;
     $('start').textContent = n < 2 ? 'Add an opponent' : 'Start game';
 }
 // Apply one changed control of the setup screen.

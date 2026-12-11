@@ -34,7 +34,6 @@ const MAPS_1V1 = [
     'arabia',
     'black_forest',
     'gold_rush',
-    'arena',
     'highland',
     'rivers',
     'oasis',

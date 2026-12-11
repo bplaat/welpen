@@ -692,6 +692,7 @@ export interface BldDef {
     water?: boolean; // placed on water next to the shore
     wall?: boolean; // wall segment, connects to its neighbours
     gate?: boolean; // wall segment your own side can walk through
+    long?: number; // tiles along its wall line, when longer than wide (gates)
 }
 
 export const BLDS: Record<BldKind, BldDef> = {
@@ -806,8 +807,9 @@ export const BLDS: Record<BldKind, BldDef> = {
     },
     palisade_gate: {
         name: 'Palisade Gate',
-        desc: 'Opens for you and your allies, stays shut for enemies. Place it on a palisade wall or in a gap.',
+        desc: 'Opens for you and your allies, stays shut for enemies. Two tiles long: place it on a palisade wall or in a gap.',
         size: 1,
+        long: 2,
         hp: 400,
         cost: { wood: 30 },
         time: 8,
@@ -820,8 +822,9 @@ export const BLDS: Record<BldKind, BldDef> = {
     },
     gate: {
         name: 'Gate',
-        desc: 'Stone gate. Opens for you and your allies, stays shut for enemies. Place it on a wall or in a gap.',
+        desc: 'Stone gate. Opens for you and your allies, stays shut for enemies. Two tiles long: place it on a wall or in a gap.',
         size: 1,
+        long: 2,
         hp: 1600,
         cost: { stone: 30 },
         time: 12,
@@ -1075,7 +1078,6 @@ export interface TechDef {
     age: number;
     req?: string;
     ageUp?: number;
-    hp?: { kinds?: UnitKind[]; tags?: Tag[]; v: number };
     apply: (p: Player) => void;
 }
 
@@ -1131,7 +1133,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { gold: 50 },
         time: 12,
         age: 0,
-        hp: { kinds: ['villager'], v: 15 },
         apply: fx((p) => {
             const m = mod(p, 'villager');
             m.hp += 15;
@@ -1351,7 +1352,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { food: 100, gold: 40 },
         time: 20,
         age: 1,
-        hp: { kinds: ['militia'], v: 10 },
         apply: fx((p) => {
             const m = mod(p, 'militia');
             m.hp += 10;
@@ -1367,7 +1367,6 @@ export const TECHS: Record<string, TechDef> = {
         time: 30,
         age: 2,
         req: 'man_at_arms',
-        hp: { kinds: ['militia'], v: 10 },
         apply: fx((p) => {
             const m = mod(p, 'militia');
             m.hp += 10;
@@ -1383,7 +1382,6 @@ export const TECHS: Record<string, TechDef> = {
         time: 40,
         age: 3,
         req: 'long_swordsman',
-        hp: { kinds: ['militia'], v: 5 },
         apply: upgrade('militia', 'Two-Handed Swordsman', { hp: 5, atk: 3 }),
     },
     champion: {
@@ -1394,7 +1392,6 @@ export const TECHS: Record<string, TechDef> = {
         time: 45,
         age: 3,
         req: 'two_handed',
-        hp: { kinds: ['militia'], v: 10 },
         apply: upgrade('militia', 'Champion', { hp: 10, atk: 1, ma: 1 }),
     },
     pikeman: {
@@ -1404,7 +1401,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { food: 160, gold: 90 },
         time: 30,
         age: 2,
-        hp: { kinds: ['spearman'], v: 10 },
         apply: upgrade('spearman', 'Pikeman', { hp: 10, bonus: 10 }),
     },
     halberdier: {
@@ -1415,7 +1411,6 @@ export const TECHS: Record<string, TechDef> = {
         time: 40,
         age: 3,
         req: 'pikeman',
-        hp: { kinds: ['spearman'], v: 15 },
         apply: upgrade('spearman', 'Halberdier', { hp: 15, atk: 1, bonus: 12 }),
     },
     elite_skirmisher: {
@@ -1425,7 +1420,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { wood: 230, gold: 130 },
         time: 35,
         age: 2,
-        hp: { kinds: ['skirmisher'], v: 5 },
         apply: upgrade('skirmisher', 'Elite Skirmisher', { hp: 5, atk: 1, range: 1, pa: 1 }),
     },
     heavy_cav_archer: {
@@ -1435,7 +1429,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { food: 900, gold: 500 },
         time: 50,
         age: 3,
-        hp: { kinds: ['cavalry_archer'], v: 10 },
         apply: upgrade('cavalry_archer', 'Heavy Cavalry Archer', { hp: 10, atk: 1, range: 1 }),
     },
     crossbowman: {
@@ -1445,7 +1438,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { food: 125, gold: 75 },
         time: 30,
         age: 2,
-        hp: { kinds: ['archer'], v: 5 },
         apply: fx((p) => {
             const m = mod(p, 'archer');
             m.hp += 5;
@@ -1462,7 +1454,6 @@ export const TECHS: Record<string, TechDef> = {
         time: 40,
         age: 3,
         req: 'crossbowman',
-        hp: { kinds: ['archer'], v: 5 },
         apply: fx((p) => {
             const m = mod(p, 'archer');
             m.hp += 5;
@@ -1477,7 +1468,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { food: 150, gold: 50 },
         time: 30,
         age: 2,
-        hp: { kinds: ['scout'], v: 15 },
         apply: fx((p) => {
             const m = mod(p, 'scout');
             m.hp += 15;
@@ -1493,7 +1483,6 @@ export const TECHS: Record<string, TechDef> = {
         time: 50,
         age: 3,
         req: 'light_cavalry',
-        hp: { kinds: ['scout'], v: 15 },
         apply: upgrade('scout', 'Hussar', { hp: 15, atk: 2, ma: 1 }),
     },
     cavalier: {
@@ -1503,7 +1492,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { food: 300, gold: 300 },
         time: 40,
         age: 3,
-        hp: { kinds: ['knight'], v: 20 },
         apply: fx((p) => {
             const m = mod(p, 'knight');
             m.hp += 20;
@@ -1610,7 +1598,6 @@ export const TECHS: Record<string, TechDef> = {
         cost: { food: 230, gold: 100 },
         time: 35,
         age: 2,
-        hp: { kinds: ['galley'], v: 30 },
         apply: fx((p) => {
             const m = mod(p, 'galley');
             m.hp += 30;
@@ -1715,9 +1702,13 @@ export function costText(c: Cost) {
 }
 
 // A civ's own bonuses, plus a team bonus every ally (itself included) receives.
+// Like AoE2's architecture sets: Western European, Northern European, Mediterranean and East Asian.
+export type ArchStyle = 'west' | 'north' | 'med' | 'east';
+
 export interface CivDef {
     name: string;
     uu: UnitKind;
+    style: ArchStyle;
     bonus: string[];
     apply: (p: Player) => void;
     team: string;
@@ -1733,6 +1724,7 @@ export const CIVS: Record<string, CivDef> = {
     britons: {
         name: 'Britons',
         uu: 'longbow',
+        style: 'west',
         bonus: ['Archers +1 range', 'Shepherds work 25% faster', 'Archery Ranges work 20% faster'],
         apply: (p) => {
             eachTag(p, ['archer'], (m) => {
@@ -1749,6 +1741,7 @@ export const CIVS: Record<string, CivDef> = {
     byzantines: {
         name: 'Byzantines',
         uu: 'cataphract',
+        style: 'med',
         bonus: ['Buildings +10% HP', 'Spearmen and Skirmishers +1 pierce armor'],
         apply: (p) => {
             p.bldHp += 0.1;
@@ -1762,6 +1755,7 @@ export const CIVS: Record<string, CivDef> = {
     franks: {
         name: 'Franks',
         uu: 'throwing_axeman',
+        style: 'west',
         bonus: ['Cavalry +20% HP', 'Foragers work 25% faster'],
         apply: (p) => {
             for (const k of ['scout', 'knight'] as UnitKind[]) mod(p, k).hp += Math.round(UNITS[k].hp * 0.2);
@@ -1775,6 +1769,7 @@ export const CIVS: Record<string, CivDef> = {
     japanese: {
         name: 'Japanese',
         uu: 'samurai',
+        style: 'east',
         bonus: ['Fishermen and Fishing Ships work 25% faster', 'Infantry +1 attack'],
         apply: (p) => {
             p.gatherKind.fish = 1.25;
@@ -1792,6 +1787,7 @@ export const CIVS: Record<string, CivDef> = {
     mongols: {
         name: 'Mongols',
         uu: 'mangudai',
+        style: 'east',
         bonus: ['Hunters work 40% faster', 'Scout Cavalry +30% HP', 'Cavalry +10% speed'],
         apply: (p) => {
             p.gatherKind.deer = p.gatherKind.boar = 1.4;
@@ -1807,6 +1803,7 @@ export const CIVS: Record<string, CivDef> = {
     persians: {
         name: 'Persians',
         uu: 'war_elephant',
+        style: 'med',
         bonus: ['Start with +50 food and wood', 'Town Centers train villagers 15% faster'],
         apply: (p) => {
             p.res.food += 50;
@@ -1821,6 +1818,7 @@ export const CIVS: Record<string, CivDef> = {
     teutons: {
         name: 'Teutons',
         uu: 'teutonic_knight',
+        style: 'north',
         bonus: ['Buildings +15% HP', 'Infantry +1 melee armor'],
         apply: (p) => {
             p.bldHp += 0.15;
@@ -1836,6 +1834,7 @@ export const CIVS: Record<string, CivDef> = {
     vikings: {
         name: 'Vikings',
         uu: 'berserk',
+        style: 'north',
         bonus: ['Infantry +15% HP', 'Villagers carry +3', 'Builds Longboats at the Dock'],
         apply: (p) => {
             hpPct(p, ['infantry'], 0.15);

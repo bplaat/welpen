@@ -6,6 +6,7 @@
 
 import { TILE } from './defs';
 import { Resource, ResKind } from './entities';
+import { REAL_AREAS, realWater } from './realmaps';
 import { Heap, noise, Rand } from './util';
 
 export const enum T {
@@ -27,13 +28,15 @@ export class GameMap {
     height: Float32Array; // 0 (low) .. 1 (hilltop)
     who = 0; // player whose unit is moving: their side's gates are open
     ally: (a: number, b: number) => boolean = (a, b) => a === b;
-    desert = false;
+    biome: Biome = 'grass';
     private g: Float32Array;
     private f: Float32Array;
     private from: Int32Array;
     private stamp: Uint32Array;
     private closed: Uint32Array;
     private gen = 1;
+    private area: Int32Array; // connected passable tiles (gates open), 0 = blocked; rebuilt when stale
+    private stale = true;
 
     constructor(public n: number) {
         const s = n * n;
@@ -46,11 +49,12 @@ export class GameMap {
         this.g = this.f = new Float32Array(0);
         this.from = new Int32Array(0);
         this.stamp = this.closed = new Uint32Array(0);
+        this.area = new Int32Array(0);
         this.scratch();
     }
 
     // Path search buffers: not part of a saved game, rebuilt after loading.
-    static readonly TRANSIENT = ['g', 'f', 'from', 'stamp', 'closed', 'gen', 'ally'];
+    static readonly TRANSIENT = ['g', 'f', 'from', 'stamp', 'closed', 'gen', 'area', 'stale', 'ally'];
     scratch() {
         const s = this.n * this.n;
         this.g = new Float32Array(s);
@@ -59,6 +63,15 @@ export class GameMap {
         this.stamp = new Uint32Array(s);
         this.closed = new Uint32Array(s);
         this.gen = 1;
+        this.area = new Int32Array(s);
+        this.stale = true;
+    }
+
+    // Set what blocks a tile (and with gate its gate owner): every change to occ or gate goes through here.
+    block(i: number, id: number, gate?: number) {
+        this.occ[i] = id;
+        if (gate !== undefined) this.gate[i] = gate;
+        this.stale = true;
     }
 
     inside(x: number, y: number) {
@@ -162,7 +175,46 @@ export class GameMap {
         }
     }
 
-    // A* over tiles. goal() decides which tiles end the search; (hx,hy) steers the heuristic.
+    // Label the areas a unit can walk (or sail) around in, every gate open: tiles in different areas can never
+    // reach each other, so a search between them need not flood its whole area to find that out.
+    private areas() {
+        const n = this.n,
+            s = n * n,
+            area = this.area,
+            terr = this.terr,
+            pass = (i: number) => this.occ[i] === 0 || this.gate[i] > 0,
+            q = this.from; // free while no search runs
+        area.fill(0);
+        let id = 0;
+        for (let i = 0; i < s; i++) {
+            if (area[i] || !pass(i)) continue;
+            const wet = terr[i] === T.WATER;
+            area[i] = ++id;
+            let head = 0,
+                tail = 0;
+            q[tail++] = i;
+            const add = (j: number) => {
+                if (!area[j] && (terr[j] === T.WATER) === wet && pass(j)) {
+                    area[j] = id;
+                    q[tail++] = j;
+                }
+            };
+            // 4-connected: a diagonal step needs both tiles beside it free, so it never joins two areas.
+            while (head < tail) {
+                const c = q[head++],
+                    x = c % n;
+                if (x > 0) add(c - 1);
+                if (x < n - 1) add(c + 1);
+                if (c >= n) add(c - n);
+                if (c < s - n) add(c + n);
+            }
+        }
+        this.stale = false;
+    }
+
+    // A* over tiles. goal() decides which tiles end the search; (hx,hy) steers the heuristic. Every goal tile lies
+    // in box ([x0, y0, x1, y1]) when given: if none can be reached, the search heads for the reachable tile nearest
+    // to (hx,hy) instead, as a full search would, without flooding everything in reach first.
     path(
         sx: number,
         sy: number,
@@ -170,20 +222,48 @@ export class GameMap {
         hx: number,
         hy: number,
         nav = false,
-        limit = this.n * this.n,
+        box?: [number, number, number, number],
     ) {
         const n = this.n,
             g = this.g,
             f = this.f,
             from = this.from,
             stamp = this.stamp,
-            closed = this.closed;
-        const gen = ++this.gen;
+            closed = this.closed,
+            terr = this.terr,
+            occ = this.occ,
+            gates = this.gate,
+            who = this.who;
         const start = sy * n + sx;
         const h = (i: number) => {
             const dx = Math.abs((i % n) - hx),
                 dy = Math.abs(((i / n) | 0) - hy);
             return Math.max(dx, dy) + 0.414 * Math.min(dx, dy);
+        };
+        let reach = true;
+        if (box && this.inside(sx, sy)) {
+            if (this.stale) this.areas();
+            const a = this.area[start];
+            if (a) {
+                const [x0, y0, x1, y1] = box;
+                reach = false;
+                for (let y = Math.max(y0, 0); y <= Math.min(y1, n - 1) && !reach; y++)
+                    for (let x = Math.max(x0, 0); x <= Math.min(x1, n - 1) && !reach; x++)
+                        reach = this.area[y * n + x] === a && goal(x, y);
+                if (!reach) {
+                    const t = this.nearest(a, hx, hy);
+                    goal = (x, y) => x === t % n && y === ((t / n) | 0);
+                }
+            }
+        }
+        const gen = ++this.gen;
+        // Passable for this search: the right ground and nothing in the way but a gate of the mover's side.
+        const free = (x: number, y: number) => {
+            if (x < 0 || y < 0 || x >= n || y >= n) return false;
+            const i = y * n + x;
+            return (
+                (terr[i] === T.WATER) === nav && (occ[i] === 0 || (gates[i] > 0 && who > 0 && this.ally(who, gates[i])))
+            );
         };
         const open = new Heap(f);
         stamp[start] = gen;
@@ -193,9 +273,8 @@ export class GameMap {
         open.push(start);
         let best = start,
             bestH = h(start),
-            found = -1,
-            iter = 0;
-        while (open.size && iter++ < limit) {
+            found = -1;
+        while (open.size) {
             const cur = open.pop();
             if (closed[cur] === gen) continue;
             closed[cur] = gen;
@@ -210,13 +289,22 @@ export class GameMap {
                 bestH = ch;
                 best = cur;
             }
+            const w = free(cx - 1, cy),
+                e = free(cx + 1, cy),
+                no = free(cx, cy - 1),
+                so = free(cx, cy + 1);
             for (let dy = -1; dy <= 1; dy++)
                 for (let dx = -1; dx <= 1; dx++) {
                     if (!dx && !dy) continue;
                     const nx = cx + dx,
                         ny = cy + dy;
-                    if (!this.free(nx, ny, nav)) continue;
-                    if (dx && dy && (!this.free(cx + dx, cy, nav) || !this.free(cx, cy + dy, nav))) continue;
+                    // Straight steps by the flags above; a diagonal one needs both tiles beside it free too.
+                    if (
+                        dx && dy
+                            ? !((dx < 0 ? w : e) && (dy < 0 ? no : so) && free(nx, ny))
+                            : !(dx ? (dx < 0 ? w : e) : dy < 0 ? no : so)
+                    )
+                        continue;
                     const ni = ny * n + nx,
                         ng = g[cur] + (dx && dy ? 1.414 : 1);
                     if (stamp[ni] === gen && ng >= g[ni]) continue;
@@ -235,9 +323,35 @@ export class GameMap {
         }
         tiles.reverse();
         return {
-            ok: found >= 0,
+            ok: reach && found >= 0,
             tiles: tiles.map((i) => ({ x: ((i % n) + 0.5) * TILE, y: (((i / n) | 0) + 0.5) * TILE })),
         };
+    }
+
+    // The tile of area a nearest to (hx,hy) by the search heuristic, looking in growing rings around it.
+    private nearest(a: number, hx: number, hy: number) {
+        const n = this.n;
+        let best = -1,
+            bd = Infinity;
+        const at = (x: number, y: number) => {
+            if (!this.inside(x, y) || this.area[y * n + x] !== a) return;
+            const dx = Math.abs(x - hx),
+                dy = Math.abs(y - hy),
+                d = Math.max(dx, dy) + 0.414 * Math.min(dx, dy);
+            if (d < bd) {
+                bd = d;
+                best = y * n + x;
+            }
+        };
+        // A tile r rings out is at least r away: stop once the best found is nearer than that.
+        for (let r = 0; r < bd && r < n; r++)
+            for (let k = -r; k <= r; k++) {
+                at(hx + k, hy - r);
+                at(hx + k, hy + r);
+                at(hx - r, hy + k);
+                at(hx + r, hy + k);
+            }
+        return best;
     }
 }
 
@@ -246,26 +360,42 @@ export interface Start {
     ty: number;
 }
 
-export const MAPS: Record<string, { name: string; desc: string }> = {
-    arabia: { name: 'Arabia', desc: 'Open, dry land with scattered woodlines. Nowhere to hide.' },
+// The look of the land: ground colours and trees. It changes only how the map is drawn, never what is on it.
+export type Biome = 'grass' | 'desert' | 'snow';
+export const BIOMES: Record<Biome, string> = { grass: 'Grassland', desert: 'Desert', snow: 'Snow' };
+// Most maps take their look from the game seed; a few, and the real ones, always have their own.
+const FIXED_BIOME: Record<string, Biome> = {
+    oasis: 'desert',
+    tundra: 'snow',
+    ...Object.fromEntries(Object.entries(REAL_AREAS).map(([k, a]) => [k, a.biome ?? 'grass'])),
+};
+export const biomeFor = (map: string, seed: number): Biome =>
+    FIXED_BIOME[map] ?? (['grass', 'desert', 'snow'] as const)[(Math.imul(seed | 0, 0x9e3779b1) >>> 0) % 3];
+
+export const MAPS: Record<string, { name: string; desc: string; real?: boolean }> = {
+    arabia: { name: 'Arabia', desc: 'Open land with scattered woodlines and few lakes. Nowhere to hide.' },
     black_forest: { name: 'Black Forest', desc: 'Dense forest cut by narrow paths. Wall up and boom.' },
-    gold_rush: { name: 'Gold Rush', desc: 'A huge gold field in the center, ringed by woods and guarded by wolves.' },
-    arena: { name: 'Arena', desc: 'Every player starts inside stone walls, surrounded by forest.' },
+    gold_rush: { name: 'Gold Rush', desc: 'A huge gold field on an open plain at the center, guarded by wolves.' },
     highland: { name: 'Highland', desc: 'A river splits the land. Cross only at the shallow fords.' },
     rivers: { name: 'Rivers', desc: 'Several rivers carve up the land. Hold the fords to hold the map.' },
     baltic: { name: 'Baltic', desc: 'An inland sea divides the realms. Fight for the water and march around it.' },
     oasis: { name: 'Oasis', desc: 'Desert land around a lush, forested oasis.' },
     mediterranean: { name: 'Mediterranean', desc: 'Players ring a great inland sea rich with fish.' },
-    lakes: { name: 'Lakeland', desc: 'Green meadows dotted with lakes and shore fish.' },
+    lakes: { name: 'Lakeland', desc: 'Open land dotted with lakes and shore fish.' },
+    tundra: { name: 'Tundra', desc: 'Frozen land of snowy pine forests and cold lakes. Wood is everywhere.' },
     fortress: { name: 'Fortress', desc: 'Start behind palisade walls with extra stone and gold.' },
     nomad: { name: 'Nomad', desc: 'No Town Center. Scout, pick a spot and settle fast.' },
-    continental: { name: 'Continental', desc: 'One great continent ringed by sea. Fight on land, fish offshore.' },
+    continental: {
+        name: 'Continental',
+        desc: 'One great continent of bays and peninsulas, ringed by sea and small islands. Fight on land, fish offshore.',
+    },
     islands: { name: 'Islands', desc: 'Every player rules an island. Build a Dock, win the sea, ship your army over.' },
     team_islands: { name: 'Team Islands', desc: 'Each team shares one large island. Enemies wait across the water.' },
     archipelago: {
         name: 'Archipelago',
         desc: 'Small home islands, a large wild island in the middle and many islets to claim.',
     },
+    ...Object.fromEntries(Object.entries(REAL_AREAS).map(([k, a]) => [k, { name: a.name, desc: a.desc, real: true }])),
 };
 // Maps where players start on separate landmasses.
 export const NAVAL = new Set(['islands', 'team_islands', 'archipelago']);
@@ -288,12 +418,12 @@ const HILLS: Record<string, number> = {
     black_forest: 0.8,
     continental: 0.9,
     oasis: 0.7,
-    arena: 0.6,
     fortress: 0.7,
     nomad: 1,
     mediterranean: 0.7,
     baltic: 0.7,
     lakes: 0.8,
+    tundra: 1,
     islands: 0.5,
     team_islands: 0.5,
     archipelago: 0.4,
@@ -347,12 +477,150 @@ function hills(map: GameMap, r: Rand, style: string, starts: Start[], order: num
     }
 }
 
+// Rivers that meander across the land from one map edge to the other. Each steers around the bases and never
+// comes within 11 tiles of one, widens as it goes, has wobbly banks and a shallow ford every 20-odd tiles.
+// Per tile: 0 land, 1 water, 2 ford.
+function rivers(n: number, r: Rand, bases: Start[], count: number, wob: Float32Array) {
+    const c = n / 2,
+        CLEAR = 11,
+        out = new Uint8Array(n * n),
+        best = new Float32Array(n * n).fill(Infinity);
+    const turnTo = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+    const a0 = r() * Math.PI * 2;
+    for (let k = 0; k < count; k++) {
+        // In from an edge, spread round the map, and across toward the far side.
+        const a = a0 + (k === 0 ? 0 : Math.PI * (k === 1 ? 0.6 : 1.4)) + (r() - 0.5) * 0.5;
+        // Just outside the map border (not a circle, which cuts the corners).
+        const rim = (c + 2) / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a)));
+        let x = c + Math.cos(a) * rim,
+            y = c + Math.sin(a) * rim,
+            dir = a + Math.PI + (r() - 0.5) * 0.5,
+            turn = 0;
+        const head = dir,
+            x0 = x,
+            y0 = y;
+        const fordAt = 8 + r() * 10,
+            gap = 19 + r() * 5;
+        for (let s = 0; s < n * 3; s++) {
+            // Meander: a slowly changing bend, held to the river's general heading.
+            turn = turn * 0.9 + (r() - 0.5) * 0.09;
+            dir += turn + turnTo(dir, head) * 0.06;
+            // Steer around bases.
+            for (const b of bases) {
+                const dx = x - b.tx - 2,
+                    dy = y - b.ty - 2,
+                    d = Math.hypot(dx, dy);
+                if (d < CLEAR + 10) dir += turnTo(dir, Math.atan2(dy, dx)) * 0.3 * (1 - d / (CLEAR + 10));
+            }
+            x += Math.cos(dir);
+            y += Math.sin(dir);
+            // and never too close to one.
+            for (const b of bases) {
+                const dx = x - b.tx - 2,
+                    dy = y - b.ty - 2,
+                    d = Math.hypot(dx, dy);
+                if (d < CLEAR) [x, y] = [b.tx + 2 + (dx / (d || 1)) * CLEAR, b.ty + 2 + (dy / (d || 1)) * CLEAR];
+            }
+            const w = 1.6 + Math.min(1.3, s / n), // wider downstream
+                ford = s > fordAt && (s - fordAt) % gap < 2.5;
+            for (let ty = Math.floor(y - w - 2); ty <= y + w + 2; ty++)
+                for (let tx = Math.floor(x - w - 2); tx <= x + w + 2; tx++) {
+                    if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
+                    const i = ty * n + tx,
+                        d = Math.hypot(tx + 0.5 - x, ty + 0.5 - y);
+                    if (d < w + (wob[i] - 0.5) * 1.4 && d < best[i]) {
+                        best[i] = d;
+                        out[i] = ford ? 2 : 1;
+                    }
+                }
+            // Done past the far edge: off the map, and most of the way across from where it came in.
+            if ((x < -3 || y < -3 || x > n + 3 || y > n + 3) && Math.hypot(x - x0, y - y0) > n * 0.6) break;
+        }
+    }
+    return out;
+}
+
+// Spread starts over the largest landmass of a real map (with isles, over every large one): with room around them (a
+// Town Center needs it), each as far from the others as can be, and handed out around the map so teammates sit side
+// by side.
+function realStarts(water: Uint8Array, n: number, r: Rand, order: number[], starts: Start[], isles: boolean) {
+    const dist = new Int32Array(n * n).fill(-1),
+        q: number[] = [];
+    for (let i = 0; i < n * n; i++) if (water[i]) ((dist[i] = 0), q.push(i));
+    for (let h = 0; h < q.length; h++) {
+        const i = q[h],
+            x = i % n,
+            y = (i / n) | 0;
+        for (const [nx, ny] of [
+            [x + 1, y],
+            [x - 1, y],
+            [x, y + 1],
+            [x, y - 1],
+        ])
+            if (nx >= 0 && ny >= 0 && nx < n && ny < n && dist[ny * n + nx] < 0) {
+                dist[ny * n + nx] = dist[i] + 1;
+                q.push(ny * n + nx);
+            }
+    }
+    // The landmasses by size (rivers are fordable).
+    const comp = new Int32Array(n * n),
+        sizes = [0];
+    let best = 0,
+        bestSize = 0;
+    for (let s = 0, id = 1; s < n * n; s++) {
+        if (water[s] === 1 || comp[s]) continue;
+        const stack = [s];
+        comp[s] = id;
+        let size = 0;
+        while (stack.length) {
+            const i = stack.pop()!,
+                x = i % n,
+                y = (i / n) | 0;
+            size++;
+            for (const j of [x + 1 < n ? i + 1 : -1, x > 0 ? i - 1 : -1, y + 1 < n ? i + n : -1, y > 0 ? i - n : -1])
+                if (j >= 0 && water[j] !== 1 && !comp[j]) {
+                    comp[j] = id;
+                    stack.push(j);
+                }
+        }
+        if (size > bestSize) [best, bestSize] = [id, size];
+        sizes[id++] = size;
+    }
+    const home = (id: number) => (isles ? sizes[id] >= bestSize * 0.2 : id === best);
+    const edge = 9;
+    const spots = (room: number) => {
+        const out: number[] = [];
+        for (let y = edge; y < n - edge; y++)
+            for (let x = edge; x < n - edge; x++) {
+                const i = y * n + x;
+                // In the middle of the map, where its subject is (Italy, not France and the Balkans around it).
+                if (home(comp[i]) && (dist[i] < 0 || dist[i] >= room) && Math.hypot(x - n / 2, y - n / 2) < n * 0.42)
+                    out.push(i);
+            }
+        return out;
+    };
+    let cand: number[] = [];
+    for (let room = 7; room >= 3 && cand.length < order.length * 20; room--) cand = spots(room); // 7 keeps the coast as it is
+    const pick = [cand[Math.floor(r() * cand.length)]];
+    const gap = (i: number) =>
+        Math.min(...pick.map((j) => Math.hypot((i % n) - (j % n), ((i / n) | 0) - ((j / n) | 0))));
+    while (pick.length < order.length) pick.push(cand.reduce((a, b) => (gap(b) > gap(a) ? b : a)));
+    // Around their center, from a random one on.
+    const mx = pick.reduce((t, i) => t + (i % n), 0) / pick.length,
+        my = pick.reduce((t, i) => t + ((i / n) | 0), 0) / pick.length;
+    pick.sort((a, b) => Math.atan2(((a / n) | 0) - my, (a % n) - mx) - Math.atan2(((b / n) | 0) - my, (b % n) - mx));
+    const k0 = Math.floor(r() * pick.length);
+    order.forEach((id, k) => {
+        const i = pick[(k0 + k) % pick.length];
+        starts[id] = { tx: (i % n) - 2, ty: ((i / n) | 0) - 2 };
+    });
+}
+
 export function generate(map: GameMap, r: Rand, order: number[], style: string, team: number[] = []): GenResult {
     const naval = NAVAL.has(style);
     const n = map.n,
         c = n / 2;
     const desert = style === 'oasis' || style === 'arabia';
-    map.desert = style === 'oasis';
     const water = noise(n, r, [22, 11, 5]);
     const wood = noise(n, r, [12, 6, 3]);
     const dirt = noise(n, r, [9, 4]);
@@ -361,22 +629,15 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
     const walls: GenResult['walls'] = [];
     const wolves: [number, number][] = [];
     const starts: Start[] = [];
-    const ringR =
-        n *
-        (style === 'mediterranean'
-            ? 0.4
-            : style === 'arena'
-              ? 0.34
-              : style === 'continental'
-                ? 0.3
-                : naval
-                  ? 0.33
-                  : 0.36);
+    const ringR = n * (style === 'mediterranean' ? 0.4 : style === 'continental' ? 0.3 : naval ? 0.33 : 0.36);
     const a0 = r() * Math.PI * 2;
     order.forEach((pid, i) => {
         const a = a0 + (i / order.length) * Math.PI * 2;
         starts[pid] = { tx: Math.round(c + Math.cos(a) * ringR) - 2, ty: Math.round(c + Math.sin(a) * ringR) - 2 };
     });
+    // Real maps: starts spread over the largest landmass, as far from each other and from water as it allows.
+    const real = REAL_AREAS[style] ? realWater(style, n) : null;
+    if (real) realStarts(real, n, r, order, starts, !!REAL_AREAS[style].isles);
     const list = order.map((id) => starts[id]);
     const near = (x: number, y: number, d: number) => list.some((s) => Math.hypot(s.tx + 2 - x, s.ty + 2 - y) < d);
     const dc = (x: number, y: number) => Math.hypot(x - c, y - c);
@@ -425,11 +686,20 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
         }
     }
 
-    // Rivers: wavy bands with shallow fords. Highland has one through the center, Rivers several.
-    const rivers = Array.from({ length: style === 'rivers' ? 3 : style === 'highland' ? 1 : 0 }, (_, k) => {
-        const a = style === 'rivers' ? (k / 3) * Math.PI + r() * 0.5 : r() * Math.PI;
-        return { rx: Math.cos(a), ry: Math.sin(a), off: style === 'rivers' ? (r() - 0.5) * n * 0.3 : 0, ph: r() * 9 };
-    });
+    // Rivers: Highland has one across the map, Rivers three.
+    const river =
+        style === 'rivers' || style === 'highland' ? rivers(n, r, list, style === 'rivers' ? 3 : 1, water) : null;
+    // Continental: a coast shaped by a few broad waves (peninsulas and bays) and finer noise, not a disc.
+    const lobes =
+        style === 'continental'
+            ? [2, 3, 5].map((k, j) => ({ k, amp: n * [0.06, 0.045, 0.025][j], ph: r() * Math.PI * 2 }))
+            : [];
+    const coast = (x: number, y: number, i: number) => {
+        const a = Math.atan2(y - c, x - c);
+        // Kept off the map edge, so there is always sea to sail round it.
+        const k = n * 0.42 + lobes.reduce((t, l) => t + Math.sin(l.k * a + l.ph) * l.amp, 0);
+        return Math.min(k, n * 0.46) + (water[i] - 0.5) * 22;
+    };
     // Baltic: an inland sea across the middle that stops short of the map edges.
     const ang = r() * Math.PI,
         rx = Math.cos(ang),
@@ -464,14 +734,8 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
                     break;
                 case 'highland':
                 case 'rivers':
-                    for (const q of rivers) {
-                        const along = (x - c) * q.rx + (y - c) * q.ry,
-                            across = -(x - c) * q.ry + (y - c) * q.rx - q.off;
-                        if (Math.abs(across + Math.sin(along * 0.12 + q.ph) * 4) >= (style === 'rivers' ? 2.1 : 2.6))
-                            continue;
-                        wet = true;
-                        shallow ||= Math.abs(((((along + q.ph * 3) % 22) + 22) % 22) - 11) < 2.5;
-                    }
+                    wet = river![i] > 0;
+                    shallow = river![i] === 2;
                     break;
                 case 'baltic': {
                     const along = (x - c) * rx + (y - c) * ry,
@@ -482,13 +746,25 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
                     break;
                 }
                 case 'black_forest':
-                case 'arena':
                 case 'nomad':
                     wet = water[i] > 0.82;
                     break;
-                case 'continental':
-                    wet = dc(x, y) + (water[i] - 0.5) * 14 > n * 0.45 || water[i] > 0.85;
+                case 'continental': {
+                    const d = dc(x, y),
+                        k = coast(x, y, i),
+                        // Solid ground around each base, its edge as ragged as the coast.
+                        home = list.some((s) => Math.hypot(s.tx + 2 - x, s.ty + 2 - y) + (dirt[i] - 0.5) * 12 < 19);
+                    wet = (d > k && !home) || (water[i] > 0.86 && d < k - 8);
+                    // Small islands out at sea.
+                    if (
+                        wet &&
+                        d > k + 6 &&
+                        water[i] + (dirt[i] - 0.5) * 0.3 < 0.3 &&
+                        Math.min(x, y, n - 1 - x, n - 1 - y) > 2
+                    )
+                        wet = false;
                     break;
+                }
                 case 'islands':
                 case 'team_islands':
                 case 'archipelago': {
@@ -509,18 +785,26 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
                     break;
                 }
                 default:
-                    wet = water[i] > (style === 'arabia' ? 0.8 : 0.72);
+                    if (real) {
+                        wet = real[i] > 0;
+                        shallow = real[i] === 2;
+                    } else wet = water[i] > (style === 'arabia' ? 0.8 : 0.72);
             }
-            if (near(x, y, style === 'mediterranean' ? 10 : naval ? 7 : 15)) wet = false;
-            if ((style === 'highland' || style === 'rivers') && wet && near(x, y, 9)) wet = false;
+            // Rivers are routed around the bases already; other water just keeps off them.
+            if (!river && near(x, y, style === 'mediterranean' ? 10 : naval || real ? 7 : 15)) wet = false;
+            // Gold Rush: the gold lies in a dry desert in the middle.
+            const sands = style === 'gold_rush' && dc(x, y) + (water[i] - 0.5) * 10 + (dirt[i] - 0.5) * 4 < 17;
+            if (sands) wet = false;
             map.terr[i] =
                 wet && shallow
                     ? T.SHALLOW
                     : wet
                       ? T.WATER
-                      : dirt[i] > (desert ? 0.62 : 0.71) && edge > 1
-                        ? T.DIRT
-                        : T.GRASS;
+                      : sands
+                        ? T.SAND
+                        : dirt[i] > (desert ? 0.62 : 0.71) && edge > 1
+                          ? T.DIRT
+                          : T.GRASS;
         }
     // Beaches.
     for (let y = 0; y < n; y++)
@@ -545,10 +829,14 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
         res.push(new Resource(k, x, y));
         return true;
     };
-    const clear = (x: number, y: number, rad: number) => {
+    const clear = (x: number, y: number, rad: number, square = false) => {
         for (let dy = -rad; dy <= rad; dy++)
             for (let dx = -rad; dx <= rad; dx++)
-                if (map.inside(x + dx, y + dy) && !taken[(y + dy) * n + x + dx] && dx * dx + dy * dy <= rad * rad + 1)
+                if (
+                    map.inside(x + dx, y + dy) &&
+                    !taken[(y + dy) * n + x + dx] &&
+                    (square || dx * dx + dy * dy <= rad * rad + 1)
+                )
                     taken[(y + dy) * n + x + dx] = 2;
     };
     const cluster = (k: ResKind, cx: number, cy: number, count: number, force = false) => {
@@ -600,21 +888,23 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
         const s = starts[id],
             sx = s.tx + 2,
             sy = s.ty + 2;
-        if (style === 'arena' || style === 'fortress') {
-            const rad = style === 'arena' ? 12 : 10,
-                kind = style === 'arena' ? 'stone_wall' : 'palisade';
+        if (style === 'fortress') {
+            const rad = 10;
+            // A square of palisade, open toward the center and at the back.
             const gapA = Math.atan2(c - sy, c - sx);
-            for (let k = 0; k < 360; k++) {
-                const a = (k / 360) * Math.PI * 2;
-                const x = Math.round(sx + Math.cos(a) * rad),
-                    y = Math.round(sy + Math.sin(a) * rad);
-                const off = Math.abs(Math.atan2(Math.sin(a - gapA), Math.cos(a - gapA)));
-                if (off < 0.16 || Math.abs(off - Math.PI) < 0.12) continue; // gates toward center and back
-                if (!map.inside(x, y) || !map.land(x, y) || taken[y * n + x]) continue;
-                taken[y * n + x] = 3;
-                walls.push({ owner: id, kind, tx: x, ty: y });
-            }
-            clear(sx, sy, rad - 1);
+            for (let dy = -rad; dy <= rad; dy++)
+                for (let dx = -rad; dx <= rad; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
+                    const a = Math.atan2(dy, dx),
+                        x = sx + dx,
+                        y = sy + dy;
+                    const off = Math.abs(Math.atan2(Math.sin(a - gapA), Math.cos(a - gapA)));
+                    if (off < 0.16 || Math.abs(off - Math.PI) < 0.12) continue; // gates toward center and back
+                    if (!map.inside(x, y) || !map.land(x, y) || taken[y * n + x]) continue;
+                    taken[y * n + x] = 3;
+                    walls.push({ owner: id, kind: 'palisade', tx: x, ty: y });
+                }
+            clear(sx, sy, rad - 1, true);
         } else clear(sx, sy, naval ? 9 : 6);
     }
 
@@ -627,47 +917,40 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
             taken[y * n + x] = 0;
             place('sheep', x, y);
         }
-        const inner = style === 'arena' ? 1 : 0;
         const [bx, by] = ring(s, 7, 8);
         cluster('berry', bx, by, 6, true);
         const [gx, gy] = ring(s, 8, 10);
         cluster('gold', gx, gy, 7, true);
         const [sx2, sy2] = ring(s, 9, 11);
         cluster('stone', sx2, sy2, 5, true);
-        if (style === 'fortress' || style === 'arena') {
+        if (style === 'fortress') {
             const [x, y] = ring(s, 6, 9);
             cluster('gold', x, y, 5, true);
             const [x2, y2] = ring(s, 6, 9);
             cluster('stone', x2, y2, 5, true);
         }
-        const [g2x, g2y] = ring(s, 15 + inner * 2, 19, out);
+        const [g2x, g2y] = ring(s, 15, 19, out);
         cluster('gold', g2x, g2y, 6);
         for (let k = 0; k < 2; k++) {
             const [x, y] = ring(s, 14, 20);
             cluster('deer', x, y, 3);
         }
-        const woodline = style === 'arena' ? 0 : style === 'arabia' ? 22 : style === 'archipelago' ? 22 : 28;
-        for (let k = 0; k < (naval ? 3 : 2) && woodline; k++) {
+        const woodline = style === 'arabia' || style === 'archipelago' ? 22 : 28;
+        for (let k = 0; k < (naval ? 3 : 2); k++) {
             const [x, y] = ring(s, 11, 14);
-            cluster(map.desert ? 'tree' : r() < 0.5 ? 'tree' : 'pine', x, y, woodline);
+            cluster(style === 'oasis' ? 'tree' : style === 'tundra' || r() < 0.5 ? 'pine' : 'tree', x, y, woodline);
         }
     }
 
     // Center features.
     if (style === 'gold_rush') {
-        for (let k = 0; k < 4; k++) {
+        for (let k = 0; k < 7; k++) {
             const a = r() * 7,
-                d = r() * 3;
-            cluster('gold', Math.round(c + Math.cos(a) * d), Math.round(c + Math.sin(a) * d), 9);
+                d = 1 + r() * 5;
+            cluster('gold', Math.round(c + Math.cos(a) * d), Math.round(c + Math.sin(a) * d), 11);
         }
         for (let k = 0; k < 6; k++) wolves.push([(c + (r() - 0.5) * 8) * TILE, (c + (r() - 0.5) * 8) * TILE]);
         clear(Math.round(c), Math.round(c), 7);
-        const gapA = r() * 7;
-        for (let a = 0; a < Math.PI * 2; a += 0.02) {
-            if (Math.abs(Math.sin((a - gapA) * 2)) < 0.22) continue; // four entrances
-            for (const rr of [11, 12, 13])
-                place('tree', Math.round(c + Math.cos(a) * rr), Math.round(c + Math.sin(a) * rr));
-        }
     } else if (style !== 'mediterranean' && style !== 'oasis' && style !== 'highland' && style !== 'baltic' && !naval) {
         for (let k = 0; k < 2 + Math.floor(order.length / 2); k++) {
             const a = r() * 7,
@@ -716,24 +999,23 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
     const forestT =
         style === 'black_forest'
             ? 0.3
-            : style === 'arena'
-              ? 0.47
-              : style === 'arabia'
-                ? 0.68
-                : style === 'oasis'
-                  ? 0.7
+            : style === 'arabia'
+              ? 0.68
+              : style === 'oasis'
+                ? 0.7
+                : style === 'tundra'
+                  ? 0.58
                   : naval
                     ? 0.58
                     : 0.63;
-    for (let y = 1; y < n - 1; y++)
-        for (let x = 1; x < n - 1; x++) {
+    for (let y = 0; y < n; y++)
+        for (let x = 0; x < n; x++) {
             const i = y * n + x,
                 v = wood[i];
             const edge = Math.min(x, y, n - 1 - x, n - 1 - y) < 3;
             if (taken[i] || map.terr[i] === T.WATER || map.terr[i] === T.SHALLOW || map.terr[i] === T.SAND) continue;
-            const arenaOut = style === 'arena' && !near(x, y, 14);
-            if ((v > forestT || (arenaOut && v > 0.4) || (edge && v > 0.45)) && !near(x, y, style === 'arena' ? 14 : 9))
-                place(map.desert ? 'tree' : v > forestT + 0.1 ? 'pine' : 'tree', x, y);
+            if ((v > forestT || (edge && v > 0.45)) && !near(x, y, 9))
+                place(style === 'oasis' ? 'tree' : style === 'tundra' || v > forestT + 0.1 ? 'pine' : 'tree', x, y);
             else if (r() < 0.005 && map.terr[i] === T.GRASS && !near(x, y, 7)) place('tree', x, y);
         }
 
@@ -811,7 +1093,7 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
 
     for (const s of res) if (s.type === 'tree' || s.type === 'pine') map.terr[s.ty * n + s.tx] = T.FOREST;
 
-    // Make sure every start can reach the first one: carve through trees and water if needed.
+    // Make sure every start can reach the first one: carve through trees, and water only when no land leads there.
     const blocked = () => {
         const b = new Uint8Array(n * n);
         for (const s of res) if (!s.loose && !s.dead) b[s.ty * n + s.tx] = 1;
@@ -844,23 +1126,57 @@ export function generate(map: GameMap, r: Rand, order: number[], style: string, 
         return comp;
     };
     // Land maps link everyone; island maps only link the members of each landmass.
+    const solidAt = new Map<number, Resource>(); // one per tile at most (taken)
+    for (const q of res) if (!q.loose) solidAt.set(q.ty * n + q.tx, q);
     for (const g of naval ? groups : [list]) {
         const first = g[0];
         for (const s of g.slice(1)) {
             if (flood([first], blocked())[(s.ty + 2) * n + s.tx + 2]) continue;
-            for (let t = 0; t <= 1; t += 0.004) {
-                const cx = Math.round(s.tx + 2 + (first.tx - s.tx) * t),
-                    cy = Math.round(s.ty + 2 + (first.ty - s.ty) * t);
+            // The shortest way over land, trees or not; else straight across.
+            const from = new Int32Array(n * n).fill(-1),
+                goal = (first.ty + 2) * n + first.tx + 2,
+                q = [(s.ty + 2) * n + s.tx + 2];
+            from[q[0]] = q[0];
+            for (let h = 0; h < q.length && from[goal] < 0; h++) {
+                const i = q[h],
+                    x = i % n,
+                    y = (i / n) | 0;
+                for (const [nx, ny] of [
+                    [x + 1, y],
+                    [x - 1, y],
+                    [x, y + 1],
+                    [x, y - 1],
+                ])
+                    if (map.land(nx, ny) && from[ny * n + nx] < 0) {
+                        from[ny * n + nx] = i;
+                        q.push(ny * n + nx);
+                    }
+            }
+            const way: [number, number][] = [],
+                overland = from[goal] >= 0;
+            if (!overland && real) continue; // real seas are crossed by ship
+            if (overland)
+                for (let i = goal; ; i = from[i]) {
+                    way.push([i % n, (i / n) | 0]);
+                    if (from[i] === i) break;
+                }
+            else
+                for (let t = 0; t <= 1; t += 0.004)
+                    way.push([
+                        Math.round(s.tx + 2 + (first.tx - s.tx) * t),
+                        Math.round(s.ty + 2 + (first.ty - s.ty) * t),
+                    ]);
+            for (const [cx, cy] of way)
                 for (let dy = -1; dy <= 1; dy++)
                     for (let dx = -1; dx <= 1; dx++) {
                         const x = cx + dx,
                             y = cy + dy;
                         if (!map.inside(x, y)) continue;
                         const i = y * n + x;
-                        if (map.terr[i] === T.WATER) map.terr[i] = T.SHALLOW;
-                        for (const q of res) if (!q.loose && q.tx === x && q.ty === y) q.dead = true;
+                        if (!overland && map.terr[i] === T.WATER) map.terr[i] = T.SHALLOW;
+                        const q = solidAt.get(i);
+                        if (q) q.dead = true;
                     }
-            }
         }
     }
     map.label();

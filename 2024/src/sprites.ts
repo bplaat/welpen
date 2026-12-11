@@ -5,13 +5,14 @@
  */
 
 // Procedural art in the spirit of Kenney's Medieval RTS pack: flat, saturated, soft-shaded top-down sprites.
-import { BLDS, BldKind, TILE } from './defs';
+import { ArchStyle, BLDS, BldKind, CIVS, TILE } from './defs';
 import { rng, shade } from './util';
 
 export interface Team {
     color: string;
     dark: string;
     light: string;
+    civ?: string; // builds in its civilization's style
 }
 type C = CanvasRenderingContext2D;
 
@@ -21,6 +22,16 @@ export function canvas(w: number, h: number): [HTMLCanvasElement, C] {
     c.height = Math.ceil(h);
     return [c, c.getContext('2d')!];
 }
+
+// Art drawn once and reused is made at RES pixels per world pixel, so it stays crisp zoomed in on a sharp
+// screen; it is always drawn at its size in world pixels, spriteSize.
+export const RES = typeof devicePixelRatio !== 'undefined' && devicePixelRatio > 1 ? 3 : 2;
+function sprite(w: number, h: number): [HTMLCanvasElement, C] {
+    const [cv, c] = canvas(w * RES, h * RES);
+    c.scale(RES, RES);
+    return [cv, c];
+}
+export const spriteSize = (sp: HTMLCanvasElement) => ({ w: sp.width / RES, h: sp.height / RES });
 
 const STONE = '#d6cfc0',
     STONE_D = '#a69e8e',
@@ -55,7 +66,21 @@ const THATCH = '#c9a55a',
     PLASTER = '#e4d2a6';
 const roofOf = (roof: string) => (AGE === 0 ? THATCH : AGE === 2 ? shade(roof, -0.15) : roof);
 const MARBLE = '#efe8d8';
-const wallOf = (wall: string) =>
+// The architecture style of the building being painted: its stone, plaster and roofs.
+let STYLE: ArchStyle = 'west';
+const MATERIAL: Record<Exclude<ArchStyle, 'west'>, [string, string, string]> = {
+    north: ['#bdb7ab', '#8f897e', '#a97c52'], // granite, dark granite, plank walls
+    med: ['#e9d3a5', '#c7aa78', '#f4ead4'], // sandstone, dark sandstone, whitewash
+    east: ['#dcd6ca', '#a39d91', '#f6f1e7'], // pale stone, dark stone, white plaster
+};
+function restyle(wall: string) {
+    if (STYLE === 'west' || wall === WOOD || wall === WOOD_D) return wall;
+    const [stone, dark, plain] = MATERIAL[STYLE];
+    // Imperial marble in the style's own stone, dressed lighter.
+    return wall === MARBLE ? shade(stone, 0.12) : wall === STONE ? stone : wall === STONE_D ? dark : plain;
+}
+const wallOf = (wall: string) => restyle(ageWall(wall));
+const ageWall = (wall: string) =>
     AGE === 0 && wall === STONE
         ? PLASTER
         : AGE === 3 && wall === STONE
@@ -110,14 +135,26 @@ function hall(
 ) {
     wall = wallOf(wall);
     roof = roofOf(roof);
-    if (AGE >= 2) o = { ...o, timber: false };
+    // Northern halls are planked and East Asian ones framed in dark posts in every age; elsewhere framing gives
+    // way to stone from the Castle Age.
+    const timber = STYLE === 'north' || STYLE === 'east' || (o.timber && AGE < 2);
     shadow(c, x, y, w, d);
     const fy = y + d - wallH;
     // Front wall.
     rr(c, x, fy, w, wallH, 2);
     fillStroke(c, wall);
-    if (o.timber) {
-        c.strokeStyle = WOOD_D;
+    if (STYLE === 'north') {
+        c.strokeStyle = 'rgba(40,25,10,0.22)';
+        c.lineWidth = 1;
+        for (let xx = x + 3; xx < x + w; xx += 3.5) {
+            c.beginPath();
+            c.moveTo(xx, fy + 1);
+            c.lineTo(xx, y + d - 1);
+            c.stroke();
+        }
+    }
+    if (timber) {
+        c.strokeStyle = STYLE === 'east' ? '#3b2a20' : WOOD_D;
         c.lineWidth = 2;
         for (let i = 0; i <= 4; i++) {
             c.beginPath();
@@ -144,10 +181,26 @@ function hall(
     for (let i = 0; i < win; i++) {
         const wx = x + ((i + 0.5) * w) / win - 3;
         if (o.door && Math.abs(wx + 3 - (x + w / 2)) < 10) continue;
-        rr(c, wx, fy + wallH * 0.3, 6, wallH * 0.38, 2);
+        const wy = fy + wallH * 0.3,
+            wh = wallH * 0.38;
+        if (STYLE === 'east') {
+            // Paper screens in a lattice.
+            c.beginPath();
+            c.rect(wx - 1, wy, 8, wh);
+            fillStroke(c, '#f3e7c8', '#3b2a20', 1);
+            c.beginPath();
+            c.moveTo(wx + 3, wy);
+            c.lineTo(wx + 3, wy + wh);
+            c.moveTo(wx - 1, wy + wh / 2);
+            c.lineTo(wx + 7, wy + wh / 2);
+            c.stroke();
+            continue;
+        }
+        // Mediterranean windows are tall arches.
+        rr(c, wx, wy - (STYLE === 'med' ? 2 : 0), 6, wh + (STYLE === 'med' ? 2 : 0), STYLE === 'med' ? 3 : 2);
         fillStroke(c, '#3b2a1c', OUT, 1);
         c.fillStyle = 'rgba(255,210,120,0.35)';
-        c.fillRect(wx + 1, fy + wallH * 0.3 + 1, 2, 2);
+        c.fillRect(wx + 1, wy + 1, 2, 2);
     }
     if (o.door) {
         const dw = Math.min(14, w * 0.22);
@@ -158,7 +211,15 @@ function hall(
         c.lineTo(x + w / 2 + dw / 2, y + d);
         fillStroke(c, '#5a3b22', OUT, 1);
     }
-    // Roof.
+    if (STYLE === 'north') northRoof(c, x, y, w, d, wallH, roof);
+    else if (STYLE === 'med') medRoof(c, x, y, w, d, wallH, roof, wall);
+    else if (STYLE === 'east') eastRoof(c, x, y, w, d, wallH, roof);
+    else gableRoof(c, x, y, w, d, wallH, roof, !!o.chimney);
+}
+
+// Western European: a tiled (thatched in the Dark Age) gable roof, with a chimney on houses.
+function gableRoof(c: C, x: number, y: number, w: number, d: number, wallH: number, roof: string, chimney: boolean) {
+    const fy = y + d - wallH;
     const ridge = y - wallH * 0.25 + (d - wallH) * 0.42;
     const top = y - wallH - 2,
         bottom = fy + 3;
@@ -218,7 +279,7 @@ function hall(
             c.stroke();
         }
     }
-    if (o.chimney) {
+    if (chimney) {
         const cx = x + w * 0.72,
             cy = top + (ridge - top) * 0.3;
         rr(c, cx, cy - 8, 8, 12, 1);
@@ -226,6 +287,178 @@ function hall(
         c.fillStyle = '#3a3330';
         c.fillRect(cx + 1.5, cy - 7, 5, 3);
     }
+}
+
+// Northern European: a steep shingle roof with carved dragon heads crossing at the gable ends.
+function northRoof(c: C, x: number, y: number, w: number, d: number, wallH: number, roof: string) {
+    const fy = y + d - wallH,
+        top = y - wallH * 1.7 - 4,
+        ridge = y - wallH * 0.75 + (d - wallH) * 0.3,
+        bottom = fy + 3;
+    quad(c, [x - 3, top, x + w + 3, top, x + w + 5, ridge, x - 5, ridge], shade(roof, 0.12));
+    const g = c.createLinearGradient(0, ridge, 0, bottom);
+    g.addColorStop(0, roof);
+    g.addColorStop(1, shade(roof, -0.3));
+    quad(c, [x - 5, ridge, x + w + 5, ridge, x + w + 6, bottom, x - 6, bottom], g);
+    // Shingles in staggered rows.
+    c.strokeStyle = 'rgba(0,0,0,0.2)';
+    c.lineWidth = 1;
+    for (const [a, b] of [
+        [top + 2, ridge - 1],
+        [ridge + 2, bottom - 1],
+    ])
+        for (let yy = a, row = 0; yy < b; yy += 4, row++) {
+            c.beginPath();
+            c.moveTo(x - 3, yy);
+            c.lineTo(x + w + 3, yy);
+            for (let xx = x - 2 + (row % 2) * 3; xx < x + w + 3; xx += 6) {
+                c.moveTo(xx, yy);
+                c.lineTo(xx, Math.min(b, yy + 4));
+            }
+            c.stroke();
+        }
+    c.strokeStyle = shade(roof, -0.5);
+    c.lineWidth = 2.4;
+    c.beginPath();
+    c.moveTo(x - 5, ridge);
+    c.lineTo(x + w + 5, ridge);
+    c.stroke();
+    c.strokeStyle = WOOD_D;
+    c.lineWidth = 2.2;
+    for (const [ex, k] of [
+        [x - 5, -1],
+        [x + w + 5, 1],
+    ]) {
+        c.beginPath();
+        c.moveTo(ex - k * 3, ridge + 3);
+        c.quadraticCurveTo(ex + k * 4, ridge - 3, ex + k * 2, ridge - 11);
+        c.quadraticCurveTo(ex + k * 6, ridge - 12, ex + k * 7, ridge - 9);
+        c.moveTo(ex + k * 3, ridge + 3);
+        c.lineTo(ex - k * 3, ridge - 8);
+        c.stroke();
+    }
+    gild(c, x - 5, ridge, x + w + 5, ridge);
+}
+
+// Mediterranean: a flat terrace behind a parapet, with a dome over the middle.
+function medRoof(c: C, x: number, y: number, w: number, d: number, wallH: number, roof: string, wall: string) {
+    const fy = y + d - wallH,
+        top = y - wallH + 2,
+        bottom = fy + 2;
+    rr(c, x - 2, top, w + 4, bottom - top, 2);
+    fillStroke(c, shade(wall, 0.1));
+    c.strokeStyle = 'rgba(0,0,0,0.08)';
+    c.lineWidth = 1;
+    for (let yy = top + 5; yy < bottom - 2; yy += 5) {
+        c.beginPath();
+        c.moveTo(x, yy);
+        c.lineTo(x + w, yy);
+        c.stroke();
+    }
+    for (let xx = x - 1; xx < x + w; xx += 7) {
+        rr(c, xx, bottom - 4, 4, 5, 1);
+        fillStroke(c, shade(wall, 0.04), OUT, 0.8);
+    }
+    // Small buildings keep a plain terrace; larger ones get a dome.
+    if (w < 60) return;
+    const r = Math.min(w * 0.2, (bottom - top) * 0.75, 18);
+    dome(c, x + w / 2, (top + bottom) / 2 + r * 0.25, r, roof, wall);
+}
+
+// A dome on a drum, in the team's colour, gilded in the Imperial Age. (cx, by) is the foot of the drum.
+function dome(c: C, cx: number, by: number, r: number, roof: string, wall: string) {
+    rr(c, cx - r, by - r * 0.55, r * 2, r * 0.6, 2);
+    fillStroke(c, shade(wall, -0.04));
+    for (let i = -2; i <= 2; i++) {
+        rr(c, cx + i * r * 0.36 - 1.2, by - r * 0.45, 2.4, r * 0.38, 1.2);
+        fillStroke(c, '#3b2a1c', OUT, 0.6);
+    }
+    const g = c.createRadialGradient(cx - r * 0.35, by - r * 1.1, r * 0.1, cx, by - r * 0.55, r * 1.1);
+    g.addColorStop(0, shade(roof, 0.35));
+    g.addColorStop(0.6, roof);
+    g.addColorStop(1, shade(roof, -0.35));
+    c.beginPath();
+    c.ellipse(cx, by - r * 0.55, r, r * 1.05, 0, Math.PI, 0);
+    c.closePath();
+    fillStroke(c, g);
+    c.strokeStyle = 'rgba(255,255,255,0.25)';
+    c.lineWidth = 1;
+    for (const k of [-0.5, 0, 0.5]) {
+        c.beginPath();
+        c.ellipse(cx, by - r * 0.55, Math.abs(k) * r || 0.1, r * 1.05, 0, Math.PI, 0);
+        c.stroke();
+    }
+    c.strokeStyle = AGE >= 3 ? '#ffd84a' : '#8a7a5a';
+    c.lineWidth = 1.6;
+    c.beginPath();
+    c.moveTo(cx, by - r * 1.6);
+    c.lineTo(cx, by - r * 1.6 - 7);
+    c.stroke();
+    c.fillStyle = AGE >= 3 ? '#ffd84a' : '#b9a26a';
+    c.beginPath();
+    c.arc(cx, by - r * 1.6 - 7, 2, 0, 7);
+    c.fill();
+}
+
+// East Asian: a curved roof whose eaves sweep up at the corners, ribbed tiles and a heavy ridge.
+function eastRoof(c: C, x: number, y: number, w: number, d: number, wallH: number, roof: string) {
+    const fy = y + d - wallH,
+        top = y - wallH - 2,
+        ridge = y - wallH * 0.3 + (d - wallH) * 0.4,
+        bottom = fy + 4;
+    quad(c, [x - 4, ridge, x, top, x + w, top, x + w + 4, ridge], shade(roof, 0.15));
+    flare(c, x - 4, x + w + 4, ridge, bottom, 9, roof);
+    c.strokeStyle = shade(roof, -0.55);
+    c.lineWidth = 3;
+    c.beginPath();
+    c.moveTo(x - 4, ridge);
+    c.lineTo(x + w + 4, ridge);
+    c.stroke();
+    c.fillStyle = shade(roof, -0.55);
+    for (const ex of [x - 4, x + w + 4]) {
+        c.beginPath();
+        c.arc(ex, ridge - 3, 3, 0, 7);
+        c.fill();
+    }
+    gild(c, x - 4, ridge, x + w + 4, ridge);
+}
+
+// A roof face from a ridge (x0..x1 at ry) down to eaves at by that sweep up by e at both corners.
+function flare(c: C, x0: number, x1: number, ry: number, by: number, e: number, roof: string) {
+    const g = c.createLinearGradient(0, ry, 0, by);
+    g.addColorStop(0, roof);
+    g.addColorStop(1, shade(roof, -0.3));
+    c.beginPath();
+    c.moveTo(x0, ry);
+    c.lineTo(x1, ry);
+    c.quadraticCurveTo(x1 + e * 0.3, by - 3, x1 + e, by - e * 0.7);
+    c.quadraticCurveTo(x1 + 1, by + 1.5, x1 - e, by);
+    c.lineTo(x0 + e, by);
+    c.quadraticCurveTo(x0 - 1, by + 1.5, x0 - e, by - e * 0.7);
+    c.quadraticCurveTo(x0 - e * 0.3, by - 3, x0, ry);
+    c.closePath();
+    fillStroke(c, g);
+    c.strokeStyle = 'rgba(0,0,0,0.18)';
+    c.lineWidth = 1;
+    for (let xx = x0 + 3; xx < x1 - 1; xx += 4.5) {
+        c.beginPath();
+        c.moveTo(xx, ry + 1);
+        c.lineTo(xx, by - 1);
+        c.stroke();
+    }
+    c.strokeStyle = 'rgba(255,255,255,0.35)';
+    c.beginPath();
+    c.moveTo(x0 + e, by - 0.5);
+    c.lineTo(x1 - e, by - 0.5);
+    c.stroke();
+}
+
+function quad(c: C, p: number[], fill: string | CanvasGradient) {
+    c.beginPath();
+    c.moveTo(p[0], p[1]);
+    for (let i = 2; i < p.length; i += 2) c.lineTo(p[i], p[i + 1]);
+    c.closePath();
+    fillStroke(c, fill);
 }
 
 // Square tower with a pyramid roof.
@@ -262,13 +495,34 @@ function keep(c: C, x: number, y: number, s: number, h: number, wall: string, ro
         c.closePath();
         fillStroke(c, col);
     };
-    tri([L, B, R, B, cx, cy + s * 0.1], shade(roof, -0.12));
-    tri([L, T + 6, L, B, cx, cy + s * 0.1], shade(roof, -0.28));
-    tri([R, T + 6, R, B, cx, cy + s * 0.1], roof);
-    tri([L, T + 6, R, T + 6, cx, cy + s * 0.1], shade(roof, 0.2));
-    gild(c, cx, cy + s * 0.1, cx, B - 2);
     void t;
-    if (flag) banner(c, cx, cy + s * 0.1, flag, 18);
+    if (STYLE === 'med') {
+        // Flat top behind battlements, crowned by a dome.
+        for (let xx = x - 1; xx < x + s; xx += 6) {
+            rr(c, xx, fy - 4, 4, 5, 1);
+            fillStroke(c, shade(wall, 0.05), OUT, 0.8);
+        }
+        dome(c, cx, fy - 1, s * 0.34, roof, wall);
+        if (flag) banner(c, x + s - 3, fy - 3, flag, 16);
+        return;
+    }
+    if (STYLE === 'east') {
+        // Two tiers of upswept eaves, like a pagoda.
+        flare(c, x - 2, x + s + 2, fy - s * 0.22, fy + 3, 8, roof);
+        rr(c, x + s * 0.22, fy - s * 0.42, s * 0.56, s * 0.22, 1);
+        fillStroke(c, wall);
+        flare(c, x + s * 0.12, x + s * 0.88, fy - s * 0.62, fy - s * 0.38, 6, roof);
+        quad(c, [x + s * 0.12, fy - s * 0.62, cx, fy - s * 0.82, x + s * 0.88, fy - s * 0.62], shade(roof, 0.12));
+        if (flag) banner(c, cx, fy - s * 0.8, flag, 18);
+        return;
+    }
+    const peak = cy + s * 0.1 - (STYLE === 'north' ? s * 0.45 : 0); // Northern spires are taller
+    tri([L, B, R, B, cx, peak], shade(roof, -0.12));
+    tri([L, T + 6, L, B, cx, peak], shade(roof, -0.28));
+    tri([R, T + 6, R, B, cx, peak], roof);
+    tri([L, T + 6, R, T + 6, cx, peak], shade(roof, 0.2));
+    gild(c, cx, peak, cx, B - 2);
+    if (flag) banner(c, cx, peak, flag, 18);
 }
 
 function banner(c: C, x: number, y: number, t: Team, h = 16) {
@@ -317,7 +571,16 @@ function roundTower(c: C, cx: number, by: number, r: number, h: number, roof: st
     }
     rr(c, cx - 2.5, by - h * 0.6, 5, 8, 2.5);
     fillStroke(c, '#2e2218', OUT, 1);
-    // Crenellations then conical roof.
+    // Crenellations then the roof: a cone, a tall northern spire, a dome or upswept eaves.
+    if (STYLE === 'east') {
+        flare(c, cx - r, cx + r, by - h - r * 0.9, by - h + 2, 6, roof);
+        quad(c, [cx - r, by - h - r * 0.9, cx, by - h - r * 1.8, cx + r, by - h - r * 0.9], shade(roof, 0.12));
+        return;
+    }
+    if (STYLE === 'med') {
+        dome(c, cx, by - h + 2, r * 0.95, roof, wall);
+        return;
+    }
     for (let i = 0; i < 8; i++) {
         const a = Math.PI * (i / 7);
         rr(c, cx + Math.cos(a) * r - 2.5, by - h + Math.sin(a) * r * 0.5 - 4, 5, 5, 1);
@@ -329,18 +592,20 @@ function roundTower(c: C, cx: number, by: number, r: number, h: number, roof: st
     c.beginPath();
     c.moveTo(cx - r - 2, by - h - 2);
     c.quadraticCurveTo(cx, by - h + r * 0.55, cx + r + 2, by - h - 2);
-    c.lineTo(cx, by - h - r * 1.7);
+    const tip = by - h - r * (STYLE === 'north' ? 2.6 : 1.7);
+    c.lineTo(cx, tip);
     c.closePath();
     fillStroke(c, rg);
     if (AGE >= 3) {
         c.fillStyle = '#ffd84a';
         c.beginPath();
-        c.arc(cx, by - h - r * 1.7, 2.2, 0, 7);
+        c.arc(cx, tip, 2.2, 0, 7);
         c.fill();
     }
 }
 
 function crenWall(c: C, x: number, y: number, w: number, h: number, wall: string) {
+    wall = restyle(wall);
     rr(c, x, y, w, h, 1);
     const g = c.createLinearGradient(0, y, 0, y + h);
     g.addColorStop(0, shade(wall, 0.1));
@@ -712,10 +977,12 @@ const painters: Record<BldKind, (c: C, w: number, t: Team) => void> = {
         }
         hall(c, 4, 18, w - 34, 48, 18, '#f1ebdf', t.color, { door: true, windows: 3 });
         keep(c, w - 30, 8, 26, 58, '#f1ebdf', t.color);
-        c.fillStyle = '#d9a336';
-        c.beginPath();
-        c.arc(w - 17, -18, 3.5, 0, 7);
-        c.fill();
+        if (STYLE === 'west' || STYLE === 'north') {
+            c.fillStyle = '#d9a336'; // the bell under the spire
+            c.beginPath();
+            c.arc(w - 17, -18, 3.5, 0, 7);
+            c.fill();
+        }
     },
     university(c, w, t) {
         c.fillStyle = '#cfc6ad';
@@ -903,6 +1170,7 @@ const painters: Record<BldKind, (c: C, w: number, t: Team) => void> = {
         banner(c, w / 2, 44, t, 16);
     },
     wonder(c, w, t) {
+        if (STYLE !== 'med') return WONDERS[STYLE](c, w, t);
         shadow(c, 2, 2, w - 4, w - 4, 10);
         for (let i = 0; i < 3; i++) {
             const p = 4 + i * 12;
@@ -943,19 +1211,105 @@ const painters: Record<BldKind, (c: C, w: number, t: Team) => void> = {
     },
 };
 
+// Every style has its own Wonder, as in AoE2: a cathedral, a stave church and a pagoda (the Mediterranean golden
+// dome is the painter's own).
+const WONDERS: Record<'west' | 'north' | 'east', (c: C, w: number, t: Team) => void> = {
+    west(c, w, t) {
+        shadow(c, 4, 4, w - 8, w - 8, 10);
+        rr(c, 6, 24, w - 12, w - 28, 6);
+        fillStroke(c, '#cfc6b0');
+        // Nave and transept, then the facade towers with their spires.
+        hall(c, 40, 6, w - 80, 70, 26, STONE, t.color, { windows: 3 });
+        hall(c, 18, 40, w - 36, 44, 24, STONE, t.color, { windows: 5 });
+        hall(c, 46, 70, w - 92, 70, 34, STONE, t.color, { door: true, windows: 2 });
+        // Rose window.
+        c.beginPath();
+        c.arc(w / 2, w - 44, 8, 0, 7);
+        fillStroke(c, '#5a86c8', OUT, 1.2);
+        c.strokeStyle = '#f3e7c8';
+        c.lineWidth = 1;
+        for (let a = 0; a < 8; a++) {
+            c.beginPath();
+            c.moveTo(w / 2, w - 44);
+            c.lineTo(w / 2 + Math.cos((a * Math.PI) / 4) * 8, w - 44 + Math.sin((a * Math.PI) / 4) * 8);
+            c.stroke();
+        }
+        for (const x of [30, w - 54]) keep(c, x, w - 52, 24, 74, STONE, t.color, t);
+    },
+    north(c, w, t) {
+        shadow(c, 4, 4, w - 8, w - 8, 10);
+        rr(c, 8, 10, w - 16, w - 14, 8);
+        fillStroke(c, '#b9a789');
+        // Three tiers of steep roofs, one over the other, under a spire.
+        hall(c, 14, 64, w - 28, 84, 24, WOOD, t.color, { door: true, windows: 4 });
+        hall(c, 34, 26, w - 68, 70, 22, WOOD, t.color, { windows: 3 });
+        hall(c, 52, -8, w - 104, 56, 20, WOOD, t.color, { windows: 1 });
+        keep(c, w / 2 - 10, -34, 20, 18, WOOD, t.color, t);
+    },
+    east(c, w, t) {
+        shadow(c, 10, 10, w - 20, w - 20, 10);
+        rr(c, 8, 20, w - 16, w - 24, 6);
+        fillStroke(c, '#cfc8b4');
+        for (let x = 14; x < w - 14; x += 12) {
+            c.fillStyle = 'rgba(0,0,0,0.08)';
+            c.fillRect(x, 22, 1, w - 28);
+        }
+        // Five storeys, each under upswept eaves, smaller as they rise, crowned with a gilded spire.
+        const cx = w / 2,
+            wall = restyle(PLASTER);
+        for (let i = 0; i < 5; i++) {
+            const half = 58 - i * 9,
+                by = w - 20 - i * 30;
+            rr(c, cx - half * 0.72, by - 18, half * 1.44, 18, 1);
+            fillStroke(c, wall);
+            c.strokeStyle = '#3b2a20';
+            c.lineWidth = 2;
+            for (let k = 0; k <= 4; k++) {
+                const px = cx - half * 0.72 + (half * 1.44 * k) / 4;
+                c.beginPath();
+                c.moveTo(px, by - 18);
+                c.lineTo(px, by);
+                c.stroke();
+            }
+            if (i === 0) {
+                rr(c, cx - 7, by - 14, 14, 14, 1);
+                fillStroke(c, '#5a3b22');
+            }
+            flare(c, cx - half * 0.8, cx + half * 0.8, by - 30, by - 14, 9, roofOf(t.color));
+        }
+        const top = w - 20 - 4 * 30 - 30;
+        c.strokeStyle = '#c9a227';
+        c.lineWidth = 2.4;
+        c.beginPath();
+        c.moveTo(cx, top);
+        c.lineTo(cx, top - 26);
+        c.stroke();
+        c.fillStyle = '#ffd84a';
+        for (let k = 0; k < 4; k++) {
+            c.beginPath();
+            c.ellipse(cx, top - 6 - k * 5, 4 - k * 0.6, 1.4, 0, 0, 7);
+            c.fill();
+        }
+        banner(c, cx, top - 26, t, 14);
+    },
+};
+
 const bldCache = new Map<string, HTMLCanvasElement>();
 
 export function bldSprite(kind: BldKind, t: Team, age = 1) {
-    const key = kind + t.color + age;
+    const style = CIVS[t.civ ?? '']?.style ?? 'west',
+        key = kind + t.color + age + style;
     let cv = bldCache.get(key);
     if (!cv) {
         const w = BLDS[kind].size * TILE,
             top = HEADROOM[kind] ?? 30;
-        const [c, x] = canvas(w + PAD * 2, w + top + PAD);
+        const [c, x] = sprite(w + PAD * 2, w + top + PAD);
         x.translate(PAD, top);
         AGE = age;
+        STYLE = style;
         painters[kind](x, w, t);
         AGE = 1;
+        STYLE = 'west';
         bldCache.set(key, (cv = c));
     }
     return cv;
@@ -966,12 +1320,13 @@ export function bldOffset(kind: BldKind) {
 }
 
 // ---------- nature ----------
-function treeSprite(seed: number, pine: boolean) {
+// Snowy trees wear white on top: muted winter green under a cap of snow lit from the top-left.
+function treeSprite(seed: number, pine: boolean, snow = false) {
     const r = rng(seed);
-    const [cv, c] = canvas(56, 70);
+    const [cv, c] = sprite(56, 70);
     const cx = 28,
         cy = 52;
-    c.fillStyle = 'rgba(20,40,10,0.3)';
+    c.fillStyle = snow ? 'rgba(40,60,90,0.25)' : 'rgba(20,40,10,0.3)';
     c.beginPath();
     c.ellipse(cx + 6, cy + 4, 16, 8, 0, 0, 7);
     c.fill();
@@ -979,7 +1334,9 @@ function treeSprite(seed: number, pine: boolean) {
     rr(c, cx - 3, cy - 10, 6, 14, 2);
     c.fill();
     if (pine) {
-        const base = ['#2f7a45', '#3a8a4c', '#2a6e40'][Math.floor(r() * 3)];
+        const base = (snow ? ['#2d5a4a', '#33634f', '#284f44'] : ['#2f7a45', '#3a8a4c', '#2a6e40'])[
+            Math.floor(r() * 3)
+        ];
         for (let i = 0; i < 4; i++) {
             const y = cy - 6 - i * 10,
                 w = 20 - i * 4;
@@ -992,9 +1349,25 @@ function treeSprite(seed: number, pine: boolean) {
             g.addColorStop(0, shade(base, 0.2));
             g.addColorStop(1, shade(base, -0.3));
             fillStroke(c, g, 'rgba(10,40,20,0.5)', 1);
+            if (snow) {
+                // Snow on the upper part of each tier, drooping at the edges.
+                c.beginPath();
+                c.moveTo(cx - w * 0.72, y - 3);
+                c.lineTo(cx, y - 16);
+                c.lineTo(cx + w * 0.72, y - 3);
+                c.quadraticCurveTo(cx + w * 0.3, y - 7 + r() * 2, cx, y - 5);
+                c.quadraticCurveTo(cx - w * 0.3, y - 8 + r() * 2, cx - w * 0.72, y - 3);
+                const sg = c.createLinearGradient(cx - w, 0, cx + w, 0);
+                sg.addColorStop(0, '#ffffff');
+                sg.addColorStop(1, '#c9d8e6');
+                c.fillStyle = sg;
+                c.fill();
+            }
         }
     } else {
-        const base = ['#5aa83c', '#4f9c37', '#67b445', '#4a9440'][Math.floor(r() * 4)];
+        const base = (
+            snow ? ['#56705a', '#4d6852', '#5e7862', '#48624e'] : ['#5aa83c', '#4f9c37', '#67b445', '#4a9440']
+        )[Math.floor(r() * 4)];
         const blobs: [number, number, number][] = [];
         for (let i = 0; i < 6; i++) blobs.push([cx + (r() - 0.5) * 18, cy - 22 + (r() - 0.5) * 16, 9 + r() * 5]);
         blobs.sort((a, b) => a[1] - b[1]);
@@ -1012,8 +1385,15 @@ function treeSprite(seed: number, pine: boolean) {
             c.beginPath();
             c.arc(x, y, s, 0, 7);
             c.fill();
+            if (snow) {
+                // A cap of snow on each clump.
+                c.fillStyle = '#f4f8fc';
+                c.beginPath();
+                c.ellipse(x - s * 0.15, y - s * 0.45, s * 0.75, s * 0.45, -0.2, Math.PI, 0);
+                c.fill();
+            }
         }
-        if (r() < 0.25) {
+        if (!snow && r() < 0.25) {
             c.fillStyle = '#e4473b';
             for (let i = 0; i < 4; i++) {
                 c.beginPath();
@@ -1027,7 +1407,7 @@ function treeSprite(seed: number, pine: boolean) {
 
 function palmSprite(seed: number) {
     const r = rng(seed);
-    const [cv, c] = canvas(56, 70);
+    const [cv, c] = sprite(56, 70);
     const cx = 28 + (r() - 0.5) * 6,
         cy = 52;
     c.fillStyle = 'rgba(60,40,10,0.28)';
@@ -1083,7 +1463,7 @@ function palmSprite(seed: number) {
 
 function mineSprite(seed: number, gold: boolean) {
     const r = rng(seed);
-    const [cv, c] = canvas(40, 40);
+    const [cv, c] = sprite(40, 40);
     c.fillStyle = 'rgba(20,30,10,0.25)';
     c.beginPath();
     c.ellipse(22, 28, 16, 8, 0, 0, 7);
@@ -1123,7 +1503,7 @@ function mineSprite(seed: number, gold: boolean) {
 
 function bushSprite(seed: number) {
     const r = rng(seed);
-    const [cv, c] = canvas(40, 40);
+    const [cv, c] = sprite(40, 40);
     c.fillStyle = 'rgba(20,30,10,0.25)';
     c.beginPath();
     c.ellipse(22, 28, 14, 7, 0, 0, 7);
@@ -1150,6 +1530,8 @@ export const nature = {
     stone: [] as HTMLCanvasElement[],
     bush: [] as HTMLCanvasElement[],
     palm: [] as HTMLCanvasElement[],
+    snowTree: [] as HTMLCanvasElement[],
+    snowPine: [] as HTMLCanvasElement[],
 };
 
 export function initSprites() {
@@ -1160,6 +1542,8 @@ export function initSprites() {
     for (let i = 0; i < 4; i++) nature.stone.push(mineSprite(i * 19 + 7, false));
     for (let i = 0; i < 3; i++) nature.bush.push(bushSprite(i * 23 + 2));
     for (let i = 0; i < 4; i++) nature.palm.push(palmSprite(i * 29 + 4));
+    for (let i = 0; i < 6; i++) nature.snowTree.push(treeSprite(i * 13 + 1, false, true));
+    for (let i = 0; i < 4; i++) nature.snowPine.push(treeSprite(i * 17 + 5, true, true));
 }
 
 // ---------- icons ----------
@@ -1203,18 +1587,19 @@ export function millSails(c: C, x: number, y: number, angle: number) {
 }
 
 export function bldIcon(kind: BldKind, t: Team) {
-    return icon('b' + kind + t.color, (c, s) => {
+    return icon('b' + kind + t.color + (t.civ ?? ''), (c, s) => {
         const sp = bldSprite(kind, t);
         if (kind === 'farm' || BLDS[kind].wall) return glyphs[kind](c, s);
-        const k = Math.min(s / sp.width, s / sp.height) * 1.05,
-            ox = (s - sp.width * k) / 2,
-            oy = (s - sp.height * k) / 2;
-        c.drawImage(sp, ox, oy, sp.width * k, sp.height * k);
+        const { w, h } = spriteSize(sp),
+            k = Math.min(s / w, s / h) * 1.05,
+            ox = (s - w * k) / 2,
+            oy = (s - h * k) / 2;
+        c.drawImage(sp, ox, oy, w * k, h * k);
         if (kind === 'mill') {
             c.save();
             c.translate(ox, oy);
             c.scale(k, k);
-            millSails(c, sp.width / 2, (HEADROOM.mill ?? 30) + SAIL_Y, SAIL_REST);
+            millSails(c, w / 2, (HEADROOM.mill ?? 30) + SAIL_Y, SAIL_REST);
             c.restore();
         }
     });

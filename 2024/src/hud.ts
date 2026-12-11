@@ -449,16 +449,27 @@ export class Hud {
                 .join('|') + this.g.page;
         if (sig !== this.btnSig) {
             this.btnSig = sig;
-            $('cmds').innerHTML = this.btns
-                .map((b, i) =>
-                    b
-                        ? `<button class="cmd ${b.reason ? 'off' : ''} ${b.on ? 'on' : ''} ${b.cost && !w.afford(p, b.cost) ? 'poor' : ''}" data-i="${i}"><img src="${b.icon}" alt=""><kbd>${KEYS[i].toUpperCase()}</kbd>${b.count ? `<em>${b.count}</em>` : ''}</button>`
-                        : '<div class="cmd empty"></div>',
-                )
-                .join('');
+            this.put(
+                $('cmds'),
+                this.btns
+                    .map((b, i) =>
+                        b
+                            ? `<button class="cmd ${b.reason ? 'off' : ''} ${b.on ? 'on' : ''} ${b.cost && !w.afford(p, b.cost) ? 'poor' : ''}" data-i="${i}" aria-label="${esc(b.name)}"><img src="${b.icon}" alt=""><kbd>${KEYS[i].toUpperCase()}</kbd>${b.count ? `<em>${b.count}</em>` : ''}</button>`
+                            : '<div class="cmd empty"></div>',
+                    )
+                    .join(''),
+            );
             if (this.tipIdx >= 0) this.showTip(this.tipIdx);
         }
         this.renderInfo();
+    }
+
+    // Rewrite a panel only when it changed: a rewrite between mouse down and up loses the click.
+    private shown = new Map<HTMLElement, string>();
+    private put(el: HTMLElement, html: string) {
+        if (this.shown.get(el) === html) return;
+        this.shown.set(el, html);
+        el.innerHTML = html;
     }
 
     renderInfo() {
@@ -466,7 +477,10 @@ export class Hud {
             info = $('info');
         const list = [...this.g.sel];
         if (!list.length) {
-            info.innerHTML = `<div class="hint"><b>${esc(AGES[w.players[1].age])}</b><br>Drag to select units. Right-click to move, gather, build or attack. Press <kbd>H</kbd> for your Town Center, <kbd>.</kbd> for idle villagers.</div>`;
+            this.put(
+                info,
+                `<div class="hint"><b>${esc(AGES[w.players[1].age])}</b><br>Drag to select units. Right-click to move, gather, build or attack. Press <kbd>H</kbd> for your Town Center, <kbd>.</kbd> for idle villagers.</div>`,
+            );
             return;
         }
         if (list.length > 1) {
@@ -488,22 +502,24 @@ export class Hud {
                 kinds.size > 1
                     ? `<div class="types">${[...kinds].map(([k, v]) => `<button class="type" data-kind="${k}" title="${esc(v.name)}: click to keep only these, shift-click to drop them"><img src="${v.img}" alt="">${v.n}</button>`).join('')}</div>`
                     : '';
-            info.innerHTML =
+            this.put(
+                info,
                 types +
-                `<div class="multi">${list
-                    .slice(0, kinds.size > 1 ? 24 : 36)
-                    .map((e) => {
-                        const max = w.maxHp(e),
-                            f = Math.max(0, e.hp / max);
-                        const img =
-                            e instanceof Unit
-                                ? unitIcon(e.type, w.players[e.owner])
-                                : e instanceof Building
-                                  ? bldIcon(e.type, w.players[e.owner])
-                                  : '';
-                        return `<button class="mini" data-id="${e.id}"><img src="${img}" alt=""><i style="width:${f * 100}%;background:${f > 0.6 ? '#5fe05a' : f > 0.3 ? '#f1d04b' : '#f0533f'}"></i></button>`;
-                    })
-                    .join('')}</div>`;
+                    `<div class="multi">${list
+                        .slice(0, kinds.size > 1 ? 24 : 36)
+                        .map((e) => {
+                            const max = w.maxHp(e),
+                                f = Math.max(0, e.hp / max);
+                            const img =
+                                e instanceof Unit
+                                    ? unitIcon(e.type, w.players[e.owner])
+                                    : e instanceof Building
+                                      ? bldIcon(e.type, w.players[e.owner])
+                                      : '';
+                            return `<button class="mini" data-id="${e.id}" aria-label="${esc(e instanceof Unit ? UNITS[e.type].name : e instanceof Building ? BLDS[e.type].name : '')}"><img src="${img}" alt=""><i style="width:${f * 100}%;background:${f > 0.6 ? '#5fe05a' : f > 0.3 ? '#f1d04b' : '#f0533f'}"></i></button>`;
+                        })
+                        .join('')}</div>`,
+            );
             return;
         }
         const e = list[0];
@@ -631,7 +647,10 @@ export class Hud {
                 `<span class="st"><img src="${glyphIcon(RES_ICON[e.res], null)}">${Math.ceil(e.amount)} ${e.res}</span>`,
             );
         }
-        info.innerHTML = `<div class="single"><img class="portrait" src="${img}" alt=""><div class="meta"><h3>${esc(name)}</h3><div class="owner" style="color:${owner.light}">${esc(e.owner === 1 ? `Your realm (${CIVS[owner.civ].name})` : e.owner && e.owner !== WILD ? `${owner.name} (${CIVS[owner.civ].name})${this.g.w.ally(1, e.owner) ? ', ally' : ''}` : owner.name)}</div>${lines.join('')}</div></div>${extra}`;
+        this.put(
+            info,
+            `<div class="single"><img class="portrait" src="${img}" alt=""><div class="meta"><h3>${esc(name)}</h3><div class="owner" style="color:${owner.light}">${esc(e.owner === 1 ? `Your realm (${CIVS[owner.civ].name})` : e.owner && e.owner !== WILD ? `${owner.name} (${CIVS[owner.civ].name})${this.g.w.ally(1, e.owner) ? ', ally' : ''}` : owner.name)}</div>${lines.join('')}</div></div>${extra}`,
+        );
     }
 
     showTip(i: number) {

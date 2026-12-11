@@ -22,8 +22,8 @@ import {
     Tag,
     unitCost,
 } from './defs';
-import { Building, Decal, Ent, Order, Particle, Projectile, reseed, Resource, Unit } from './entities';
-import { GameMap, generate, T } from './map';
+import { Building, Decal, decalLife, Ent, foot, Order, Particle, Projectile, reseed, Resource, Unit } from './entities';
+import { biomeFor, GameMap, generate, T } from './map';
 import { dist, Heap, rng, shade } from './util';
 
 export type GameEvent =
@@ -129,6 +129,7 @@ const SAMPLE = 20; // seconds between timeline points
 const MELEE_REACH = 20;
 const HILL_STEP = 0.12; // height difference that counts as high ground
 const CELL = 64;
+const RES_CHUNK = 8; // tiles per side of a chunk in the resource index
 const SEEN = 4; // tiles per cell of an AI side's explored map
 
 export class World {
@@ -150,8 +151,9 @@ export class World {
     relicT = 0;
     relicOwner = 0;
     ruinT = 0;
-    seen: Uint8Array[] = []; // AI players: cells their side has explored (humans use vis)
+    seen: Uint8Array[] = []; // AI players, per cell: 0 unexplored, 1 explored, 2 in sight now (humans use vis)
     plans: Record<number, { target: Ent; t: number }> = {}; // per team: the target of the latest attack
+    focus: Record<number, { foe: number; t: number }> = {}; // per team: the player its AIs go for together
     alarms: Record<number, { x: number; y: number; t: number; by: number }> = {}; // per team: a base under attack
     private seenT = 0;
     listeners: ((e: GameEvent) => void)[] = [];
@@ -160,6 +162,8 @@ export class World {
     revealAll = false;
     hist: Sample[] = []; // timeline for the post-game graph
     private hash = new Map<number, Unit[]>();
+    // Indexes into res: tile-bound resources by chunk, and those that move. Rebuilt when res is compacted.
+    private resGrid: { chunks: Map<number, number[]>; loose: number[] } | null = null;
     private fogT = 0;
     private defeatT = 0;
     private attackT = [0, 0, 0];
@@ -173,8 +177,14 @@ export class World {
         this.players = Array.from({ length: 10 }, (_, i) =>
             newPlayer(i, i && i !== WILD ? cfg.slots[i - 1] : undefined, cfg),
         );
+        // Team bonuses, as in AoE2: each civilization on the team gives its bonus once, however many share it.
         for (const p of this.active())
-            for (const q of this.active()) if (this.ally(p.id, q.id)) CIVS[q.civ].teamApply(p);
+            for (const civ of new Set(
+                this.active()
+                    .filter((q) => this.ally(p.id, q.id))
+                    .map((q) => q.civ),
+            ))
+                CIVS[civ].teamApply(p);
         const r = rng(cfg.seed);
         this.rand = r;
         // Teammates sit next to each other around the map.
@@ -182,6 +192,7 @@ export class World {
             .map((p) => p.id)
             .sort(() => r() - 0.5)
             .sort((a, b) => (this.players[a].team || 10 + a) - (this.players[b].team || 10 + b));
+        this.map.biome = biomeFor(cfg.map, cfg.seed);
         const gen = generate(
             this.map,
             r,
@@ -228,19 +239,29 @@ export class World {
     revive() {
         this.listeners = [];
         this.hash = new Map();
+        this.resGrid = null;
+        this.room = new Map();
         this.map.scratch();
         this.map.ally = (a, b) => this.ally(a, b);
         // Saves from before hills and trade: flat ground and the standard fees.
         this.map.height ??= new Float32Array(this.n * this.n);
+        // Saves from before looks: only Oasis was desert.
+        const old = this.map as GameMap & { desert?: boolean };
+        old.biome ??= old.desert ? 'desert' : 'grass';
+        delete old.desert;
         for (const b of this.blds) b.farmers ??= []; // saves from when a farm had one farmer
         for (const p of this.players) {
             p.costMod ??= {};
             p.tradeFee ??= 0.3;
             p.tributeFee ??= 0.3;
         }
+        for (const b of this.blds) b.solid ??= true; // older saves: every building took its tiles
+        for (const b of this.blds) if (b.vert === undefined) this.oldGate(b);
         this.ruinT ??= 0;
+        this.rebuildHash(); // the AI looks around before the first step after loading
         this.seenT ??= 0;
         this.plans ??= {};
+        this.focus ??= {};
         this.alarms ??= {};
         if (!this.seen) {
             this.seen = [];
@@ -285,27 +306,66 @@ export class World {
     // ---------- entity management ----------
     addRes(r: Resource) {
         this.res.push(r);
-        if (!r.loose) this.map.occ[r.ty * this.n + r.tx] = r.id;
+        if (this.resGrid) this.indexRes(this.res.length - 1);
+        if (!r.loose) this.map.block(r.ty * this.n + r.tx, r.id);
     }
 
-    addBuilding(kind: BldKind, owner: number, tx: number, ty: number, built = false) {
-        const b = new Building(kind, owner, tx, ty);
-        const s = b.size;
-        if (!b.def.walkable)
-            for (let y = ty; y < ty + s; y++)
-                for (let x = tx; x < tx + s; x++) {
-                    this.map.occ[y * this.n + x] = b.id;
-                    if (b.def.gate) this.map.gate[y * this.n + x] = owner;
-                }
+    addBuilding(kind: BldKind, owner: number, tx: number, ty: number, built = false, vert = false) {
+        const b = new Building(kind, owner, tx, ty, vert);
+        this.blds.push(b);
         if (built) {
             b.built = true;
             b.progress = 1;
             b.hp = this.bMax(b);
+            this.claim(b);
             this.onComplete(b, false);
         }
-        this.blds.push(b);
-        if (!b.def.walkable) for (const u of this.units) if (!u.garrisoned && this.inRect(u.x, u.y, b)) this.eject(u);
         return b;
+    }
+
+    // A building takes its tiles once it is going up: units can walk over a foundation until then, and any
+    // standing on it are moved aside.
+    private claim(b: Building) {
+        b.solid = true;
+        if (b.def.walkable) return;
+        // A gate takes the place of the wall under it only now, so the wall stays shut until then.
+        if (b.def.gate) for (const o of this.wallsUnder(b.owner, b.tx, b.ty, b.w, b.h)) o.dead = true;
+        for (let y = b.ty; y < b.ty + b.h; y++)
+            for (let x = b.tx; x < b.tx + b.w; x++)
+                this.map.block(y * this.n + x, b.id, b.def.gate ? b.owner : undefined);
+        // Each unit is moved as itself: a gate lets its own side stand in it, and pushes enemies out.
+        const who = this.map.who;
+        for (const u of this.units)
+            if (!u.garrisoned && this.inRect(u.x, u.y, b)) {
+                this.map.who = u.owner;
+                this.eject(u);
+            } else if (u.path.some((p) => this.inRect(p.x, p.y, b))) {
+                u.path = []; // its way runs through the new building: find another
+                u.repath = 0;
+            }
+        this.map.who = who;
+    }
+
+    // This owner's plain wall pieces, started or not, within a footprint.
+    private wallsUnder(owner: number, tx: number, ty: number, w: number, h: number) {
+        return this.blds.filter(
+            (o) =>
+                !o.dead &&
+                o.owner === owner &&
+                o.def.wall &&
+                !o.def.gate &&
+                o.tx < tx + w &&
+                o.ty < ty + h &&
+                o.tx + o.w > tx &&
+                o.ty + o.h > ty,
+        );
+    }
+
+    // A foundation not yet started on the tile: open ground for now, but taken.
+    pendingAt(x: number, y: number) {
+        return this.blds.some(
+            (b) => !b.dead && !b.solid && !b.def.walkable && x >= b.tx && y >= b.ty && x < b.tx + b.w && y < b.ty + b.h,
+        );
     }
 
     spawn(kind: UnitKind, owner: number, x: number, y: number) {
@@ -326,17 +386,16 @@ export class World {
     }
 
     freeAround(b: Building, px?: number, py?: number, nav = false): [number, number] {
-        const s = b.size,
-            opts: [number, number][] = [];
+        const opts: [number, number][] = [];
         for (let r = 1; r < 6 && !opts.length; r++)
-            for (let y = b.ty - r; y < b.ty + s + r; y++)
-                for (let x = b.tx - r; x < b.tx + s + r; x++)
+            for (let y = b.ty - r; y < b.ty + b.h + r; y++)
+                for (let x = b.tx - r; x < b.tx + b.w + r; x++)
                     if (
-                        (x === b.tx - r || y === b.ty - r || x === b.tx + s + r - 1 || y === b.ty + s + r - 1) &&
+                        (x === b.tx - r || y === b.ty - r || x === b.tx + b.w + r - 1 || y === b.ty + b.h + r - 1) &&
                         this.map.free(x, y, nav)
                     )
                         opts.push([x, y]);
-        if (!opts.length) return [b.tx, b.ty + s];
+        if (!opts.length) return [b.tx, b.ty + b.h];
         // Ships must not start in a pocket the dock closes off from open water.
         if (nav) {
             const open = opts.filter(([x, y]) => this.roomy(x, y, nav));
@@ -386,7 +445,7 @@ export class World {
     }
 
     inRect(x: number, y: number, b: Building) {
-        return x >= b.tx * TILE && y >= b.ty * TILE && x < (b.tx + b.size) * TILE && y < (b.ty + b.size) * TILE;
+        return x >= b.tx * TILE && y >= b.ty * TILE && x < (b.tx + b.w) * TILE && y < (b.ty + b.h) * TILE;
     }
 
     uMax(u: Unit) {
@@ -412,6 +471,14 @@ export class World {
             bonus: m?.bonus ?? 0,
             speed: (d.speed + (m?.speed ?? 0)) * (u.type === 'villager' ? 1 + this.players[u.owner].vilSpeed : 1),
         };
+    }
+
+    // Room left under each owner's population cap this tick (counting what was trained in it).
+    private room = new Map<number, number>();
+    private roomFor(owner: number) {
+        let r = this.room.get(owner);
+        if (r === undefined) this.room.set(owner, (r = this.popCap(owner) - this.pop(owner)));
+        return r;
     }
 
     pop(owner: number) {
@@ -446,27 +513,70 @@ export class World {
     }
 
     // ---------- placement ----------
-    canPlace(kind: BldKind, tx: number, ty: number, owner: number) {
-        const s = BLDS[kind].size;
-        for (let y = ty; y < ty + s; y++)
-            for (let x = tx; x < tx + s; x++) {
+    canPlace(kind: BldKind, tx: number, ty: number, owner: number, vert = false) {
+        const [w, h] = foot(kind, vert);
+        for (let y = ty; y < ty + h; y++)
+            for (let x = tx; x < tx + w; x++) {
                 if (!(BLDS[kind].water ? this.map.water(x, y) : this.map.land(x, y))) return false;
                 if (this.map.occ[y * this.n + x] && !(BLDS[kind].gate && this.wallAt(x, y, owner))) return false;
                 if (owner === 1 && !this.vis[y * this.n + x]) return false;
-                if (
-                    this.blds.some(
-                        (b) =>
-                            !b.dead &&
-                            b.def.walkable &&
-                            x >= b.tx &&
-                            y >= b.ty &&
-                            x < b.tx + b.size &&
-                            y < b.ty + b.size,
-                    )
-                )
-                    return false;
             }
-        return !BLDS[kind].water || this.shore(tx, ty, s);
+        // Foundations and walkable buildings (farms) hold no tiles: none may overlap.
+        if (
+            this.blds.some(
+                (b) =>
+                    !b.dead &&
+                    (b.def.walkable || !b.solid) &&
+                    !(BLDS[kind].gate && b.owner === owner && b.def.wall && !b.def.gate) &&
+                    tx < b.tx + b.w &&
+                    ty < b.ty + b.h &&
+                    b.tx < tx + w &&
+                    b.ty < ty + h,
+            )
+        )
+            return false;
+        return !BLDS[kind].water || this.shore(tx, ty, w);
+    }
+
+    // A building from a save before gates were two tiles long: a gate grows into the next tile along its wall,
+    // taking the place of the wall piece there, or else becomes a wall piece itself.
+    private oldGate(b: Building) {
+        b.vert = this.gateVert(b.tx, b.ty, b.owner);
+        if (!b.def.gate) return;
+        const [x, y] = b.vert ? [b.tx, b.ty + 1] : [b.tx + 1, b.ty],
+            i = y * this.n + x,
+            next = this.wallAt(x, y, b.owner);
+        if (next || (this.map.land(x, y) && !this.map.occ[i])) {
+            if (next) next.dead = true;
+            this.map.block(i, b.id, b.owner);
+            b.x = (b.tx + b.w / 2) * TILE;
+            b.y = (b.ty + b.h / 2) * TILE;
+            this.blds = this.blds.filter((o) => !o.dead);
+        } else {
+            b.type = b.type === 'gate' ? 'stone_wall' : 'palisade';
+            b.hp = Math.min(b.hp, this.bMax(b));
+            this.map.block(b.ty * this.n + b.tx, b.id, 0);
+        }
+    }
+
+    // Should a gate at this tile run north-south? Yes when more of this owner's wall (foundations too) lines up
+    // that way around it.
+    gateVert(tx: number, ty: number, owner: number) {
+        const wall = (x: number, y: number) =>
+            this.blds.some(
+                (b) =>
+                    !b.dead &&
+                    b.owner === owner &&
+                    b.def.wall &&
+                    x >= b.tx &&
+                    y >= b.ty &&
+                    x < b.tx + b.w &&
+                    y < b.ty + b.h,
+            );
+        const run = (dx: number, dy: number) =>
+            [-1, 0, 1, 2].filter((i) => wall(tx + dx * i, ty + dy * i) || !this.map.land(tx + dx * i, ty + dy * i))
+                .length;
+        return run(0, 1) > run(1, 0);
     }
 
     // A finished plain wall of this owner on the tile (a gate may replace it).
@@ -497,11 +607,11 @@ export class World {
             ty = Math.floor(e.y / TILE);
         if (e instanceof Unit || (e instanceof Resource && e.loose))
             return m.compAt(e.x, e.y) === home || (e instanceof Unit && e.naval !== u.naval);
-        const s = e instanceof Building ? e.size : 1,
+        const [w, h] = e instanceof Building ? [e.w, e.h] : [1, 1],
             x0 = e instanceof Building ? e.tx : tx,
             y0 = e instanceof Building ? e.ty : ty;
-        for (let y = y0 - 1; y <= y0 + s; y++)
-            for (let x = x0 - 1; x <= x0 + s; x++) if (m.inside(x, y) && m.comp[y * this.n + x] === home) return true;
+        for (let y = y0 - 1; y <= y0 + h; y++)
+            for (let x = x0 - 1; x <= x0 + w; x++) if (m.inside(x, y) && m.comp[y * this.n + x] === home) return true;
         return false;
     }
 
@@ -516,19 +626,23 @@ export class World {
         return '';
     }
 
-    place(owner: number, kind: BldKind, tx: number, ty: number, builders: Unit[]): Building | string {
+    place(owner: number, kind: BldKind, tx: number, ty: number, builders: Unit[], vert = false): Building | string {
         const p = this.players[owner];
         const req = this.buildReq(owner, kind);
         if (req) return req;
-        if (!this.canPlace(kind, tx, ty, owner)) return 'Cannot build there';
+        if (!this.canPlace(kind, tx, ty, owner, vert)) return 'Cannot build there';
         if (!this.afford(p, BLDS[kind].cost)) return `Not enough ${this.missing(p, BLDS[kind].cost).join(' and ')}`;
         this.pay(p, BLDS[kind].cost);
-        const old = BLDS[kind].gate ? this.wallAt(tx, ty, owner) : null;
-        if (old) {
-            old.dead = true;
-            this.map.occ[ty * this.n + tx] = 0;
-        }
-        const b = this.addBuilding(kind, owner, tx, ty);
+        // A gate over wall foundations not yet started replaces them now (paid back); standing wall gives way
+        // once the gate is going up.
+        const [w, h] = foot(kind, vert);
+        if (BLDS[kind].gate)
+            for (const o of this.wallsUnder(owner, tx, ty, w, h))
+                if (!o.solid) {
+                    o.dead = true;
+                    this.pay(p, BLDS[o.type].cost, -1);
+                }
+        const b = this.addBuilding(kind, owner, tx, ty, false, vert);
         for (const u of builders) this.order(u, { type: 'build', target: b });
         return b;
     }
@@ -592,8 +706,12 @@ export class World {
         const p = this.players[owner],
             t = TECHS[id];
         p.techs.add(id);
+        // What raises maximum hit points raises current ones by as much, as in AoE2: whatever was whole stays
+        // whole, and the damaged gain the same.
+        const mine = [...this.units, ...this.blds].filter((e) => e.owner === owner && !e.dead),
+            before = mine.map((e) => this.maxHp(e));
         t.apply(p);
-        if (t.hp) for (const u of this.units) if (u.owner === owner && t.hp.kinds?.includes(u.type)) u.hp += t.hp.v;
+        mine.forEach((e, i) => (e.hp += Math.max(0, this.maxHp(e) - before[i])));
         if (t.ageUp) {
             p.age = t.ageUp;
             p.stats.ages[p.age] = this.time;
@@ -933,28 +1051,42 @@ export class World {
         }
     }
 
-    // Has this AI side explored the spot? Humans are not limited here: they see their own fog.
-    known(owner: number, x: number, y: number) {
+    // An AI side's view of a spot: 0 unexplored, 1 explored, 2 in sight now. Humans are not limited here:
+    // they see their own fog.
+    private sight(owner: number, x: number, y: number) {
         const s = this.seen[owner];
-        if (!s) return true;
+        if (!s) return 2;
         const m = Math.ceil(this.n / SEEN),
             i = Math.floor(x / TILE / SEEN),
             j = Math.floor(y / TILE / SEEN);
-        return i >= 0 && j >= 0 && i < m && j < m && !!s[j * m + i];
+        return i >= 0 && j >= 0 && i < m && j < m ? s[j * m + i] : 0;
     }
 
-    // Mark what each AI side sees now: its own and its allies' sight.
+    // Has this AI side explored the spot?
+    known(owner: number, x: number, y: number) {
+        return this.sight(owner, x, y) > 0;
+    }
+
+    // Does this AI side see the spot right now? Units are only known while in sight, as for a human.
+    sees(owner: number, x: number, y: number) {
+        return this.sight(owner, x, y) === 2;
+    }
+
+    // Mark what each AI side sees now, its own and its allies' sight; what it saw before stays explored.
     private explore() {
         const m = Math.ceil(this.n / SEEN),
             ais = this.active().filter((p) => !p.human);
-        for (const p of ais) this.seen[p.id] ??= new Uint8Array(m * m);
+        for (const p of ais) {
+            const s = (this.seen[p.id] ??= new Uint8Array(m * m));
+            for (let i = 0; i < s.length; i++) if (s[i] === 2) s[i] = 1;
+        }
         const stamp = (s: Uint8Array, x: number, y: number, r: number) => {
             const cx = x / TILE / SEEN,
                 cy = y / TILE / SEEN,
                 rc = r / SEEN + 0.5;
             for (let j = Math.max(0, Math.floor(cy - rc)); j <= Math.min(m - 1, Math.floor(cy + rc)); j++)
                 for (let i = Math.max(0, Math.floor(cx - rc)); i <= Math.min(m - 1, Math.floor(cx + rc)); i++)
-                    if ((i + 0.5 - cx) ** 2 + (j + 0.5 - cy) ** 2 <= rc * rc) s[j * m + i] = 1;
+                    if ((i + 0.5 - cx) ** 2 + (j + 0.5 - cy) ** 2 <= rc * rc) s[j * m + i] = 2;
         };
         for (const e of [...this.units, ...this.blds] as (Unit | Building)[]) {
             if (!e.owner || e.owner === WILD || (e instanceof Unit && e.garrisoned)) continue;
@@ -968,9 +1100,10 @@ export class World {
     }
 
     // ---------- simulation ----------
+    // Runs on after the game is over too, for whoever looks on; the end is decided only once.
     update(dt: number) {
-        if (this.over) return;
         this.time += dt;
+        this.room.clear();
         this.rebuildHash();
         for (const u of this.units) {
             if (u.dead || u.garrisoned) continue;
@@ -996,8 +1129,11 @@ export class World {
         this.updateParticles(dt);
         this.units = this.units.filter((u) => !u.dead);
         this.blds = this.blds.filter((b) => !b.dead);
-        this.res = this.res.filter((r) => !r.dead);
-        this.decals = this.decals.filter((d) => (d.t += dt) < 40);
+        if (this.res.some((r) => r.dead)) {
+            this.res = this.res.filter((r) => !r.dead);
+            this.resGrid = null;
+        }
+        this.decals = this.decals.filter((d) => (d.t += dt) < decalLife(d));
         if ((this.fogT -= dt) <= 0) {
             this.fogT = 0.2;
             this.updateFog();
@@ -1035,11 +1171,11 @@ export class World {
     // Distance from a point to the edge of an entity.
     edge(x: number, y: number, e: Ent) {
         if (e instanceof Building || (e instanceof Resource && !e.loose)) {
-            const s = e instanceof Building ? e.size : 1;
+            const [w, h] = e instanceof Building ? [e.w, e.h] : [1, 1];
             const x0 = e.tx * TILE,
                 y0 = e.ty * TILE,
-                x1 = x0 + s * TILE,
-                y1 = y0 + s * TILE;
+                x1 = x0 + w * TILE,
+                y1 = y0 + h * TILE;
             const dx = Math.max(x0 - x, 0, x - x1),
                 dy = Math.max(y0 - y, 0, y - y1);
             return Math.hypot(dx, dy);
@@ -1052,11 +1188,19 @@ export class World {
             nav = u.naval,
             sx = Math.floor(u.x / TILE),
             sy = Math.floor(u.y / TILE);
-        let goal: (x: number, y: number) => boolean, hx: number, hy: number;
+        let goal: (x: number, y: number) => boolean, hx: number, hy: number, box: [number, number, number, number];
         if (e) {
             hx = Math.floor(e.x / TILE);
             hy = Math.floor(e.y / TILE);
             goal = (x, y) => this.edge((x + 0.5) * TILE, (y + 0.5) * TILE, e) <= reach + 4;
+            // Every tile in reach lies within this many pixels of its center.
+            const ext = (e instanceof Building ? (Math.max(e.w, e.h) * TILE) / 2 : 16) + reach + 4 + TILE;
+            box = [
+                Math.floor((e.x - ext) / TILE),
+                Math.floor((e.y - ext) / TILE),
+                Math.floor((e.x + ext) / TILE),
+                Math.floor((e.y + ext) / TILE),
+            ];
         } else {
             let tx = Math.floor(px! / TILE),
                 ty = Math.floor(py! / TILE);
@@ -1067,8 +1211,9 @@ export class World {
             hx = tx;
             hy = ty;
             goal = (x, y) => x === tx && y === ty;
+            box = [tx, ty, tx, ty];
         }
-        const res = m.path(sx, sy, goal, hx, hy, nav);
+        const res = m.path(sx, sy, goal, hx, hy, nav, box);
         const pts = res.tiles;
         if (!e && res.ok && m.freeAt(px!, py!, nav)) pts.push({ x: px!, y: py! });
         // Greedy string pulling.
@@ -1100,19 +1245,29 @@ export class World {
         for (let y = ey - 3; y <= ey + 3; y++)
             for (let x = ex - 3; x <= ex + 3; x++)
                 if (m.inside(x, y) && m.occ[y * m.n + x]) ids.add(m.occ[y * m.n + x]);
+        // A wall where the way runs out; else, in a forest say, where it may end well short, the one on the way
+        // to the goal that is the shortest detour.
+        const toGoal = dist(u.x, u.y, gx, gy);
         let best: Building | null = null,
             bd = Infinity;
         for (const b of this.blds) {
-            if (!ids.has(b.id) || !b.def.wall || b.dead || !this.hostile(u.owner, b.owner) || !this.canHit(u, b))
-                continue;
-            const d = dist(b.x, b.y, end.x, end.y) + dist(b.x, b.y, gx, gy);
+            if (!b.def.wall || b.dead || !this.hostile(u.owner, b.owner) || !this.canHit(u, b)) continue;
+            const near = ids.has(b.id);
+            if (!near && dist(b.x, b.y, gx, gy) >= toGoal) continue;
+            const d = near
+                ? dist(b.x, b.y, end.x, end.y) + dist(b.x, b.y, gx, gy)
+                : 1e6 + dist(b.x, b.y, u.x, u.y) + dist(b.x, b.y, gx, gy);
             if (d < bd) {
                 bd = d;
                 best = b;
             }
         }
         if (!best) return false;
-        this.order(u, { type: 'attack', target: best, amove: true, x: gx, y: gy, back: o.back });
+        // What barely scratches it (arrows on stone) goes up to it to cover those breaking through.
+        if (this.dmg(u, best) <= 1) {
+            if (dist(u.x, u.y, best.x, best.y) < 4 * TILE) return false;
+            this.order(u, { type: 'move', x: best.x, y: best.y, amove: true, back: o.back });
+        } else this.order(u, { type: 'attack', target: best, amove: true, x: gx, y: gy, back: o.back });
         return true;
     }
 
@@ -1126,6 +1281,29 @@ export class World {
         this.step(u, p.x, p.y, dt);
         if (dist(u.x, u.y, p.x, p.y) < 4) u.path.shift();
         return !u.path.length;
+    }
+
+    // Walk the path to a spot: true once there, or once it can no longer get nearer (the last stretch blocked by
+    // a new building or a corner it cannot squeeze into) - after a few tries at a fresh path.
+    private travel(u: Unit, dt: number) {
+        if (this.follow(u, dt)) return true;
+        const end = u.path[u.path.length - 1],
+            d = dist(u.x, u.y, end.x, end.y);
+        if ((u.stuck += dt) > 1.5) {
+            u.stuck = 0;
+            if (d > u.sx - 6) {
+                u.fails++;
+                u.path = [];
+                u.repath = 0;
+            } else u.fails = 0;
+            u.sx = d;
+        }
+        if (u.fails > 3) {
+            u.fails = 0;
+            u.path = [];
+            return true;
+        }
+        return false;
     }
 
     private step(u: Unit, x: number, y: number, dt: number) {
@@ -1172,8 +1350,8 @@ export class World {
         if (u.path.length) this.follow(u, dt);
         else {
             // Close the last gap directly.
-            const tx = e instanceof Building ? Math.max(e.tx * TILE, Math.min(u.x, (e.tx + e.size) * TILE)) : e.x;
-            const ty = e instanceof Building ? Math.max(e.ty * TILE, Math.min(u.y, (e.ty + e.size) * TILE)) : e.y;
+            const tx = e instanceof Building ? Math.max(e.tx * TILE, Math.min(u.x, (e.tx + e.w) * TILE)) : e.x;
+            const ty = e instanceof Building ? Math.max(e.ty * TILE, Math.min(u.y, (e.ty + e.h) * TILE)) : e.y;
             this.step(u, tx, ty, dt);
         }
         // Stuck detection: no progress toward the target for a while.
@@ -1232,7 +1410,7 @@ export class World {
                     }
                 }
                 u.repath -= dt;
-                if (this.follow(u, dt)) this.done(u);
+                if (this.travel(u, dt)) this.done(u);
                 return;
             }
             case 'attack':
@@ -1296,7 +1474,8 @@ export class World {
                 if (!this.live(ship) || ship.owner !== u.owner || ship.cargo.length >= this.capacity(ship.owner))
                     return this.done(u);
                 const a = this.approach(u, ship, 30, dt);
-                if (a === null) return this.done(u);
+                // A ship still on its way to the shore is no reason to give up: wait for it to land.
+                if (a === null) return ship.order.type === 'idle' ? this.done(u) : undefined;
                 if (a) {
                     u.garrisoned = ship;
                     ship.cargo.push(u);
@@ -1317,7 +1496,7 @@ export class World {
                     }
                     return this.drop(u, o.x!, o.y!, !!o.amove);
                 }
-                if (this.follow(u, dt)) this.drop(u, o.x!, o.y!, !!o.amove);
+                if (this.travel(u, dt)) this.drop(u, o.x!, o.y!, !!o.amove);
                 return;
             }
         }
@@ -1484,6 +1663,17 @@ export class World {
         const minR = (u.def.minRange ?? 0) * TILE,
             o = u.order;
         if (o.leash && dist(u.x, u.y, o.x!, o.y!) > 6 * TILE) return this.done(u);
+        // On attack-move a building is only what was nearest: an enemy unit coming into sight goes first (siege
+        // other than the mangonel stays on buildings).
+        if (o.amove && t instanceof Building && u.def.tag !== 'siege' && (u.scan -= dt) <= 0) {
+            u.scan = 1;
+            const v = this.findEnemy(u, this.los(u) * TILE, false);
+            if (v) {
+                u.order = { ...o, target: v };
+                u.path = [];
+                return;
+            }
+        }
         if (d <= reach && d >= minR) {
             u.path = [];
             u.moving = false;
@@ -1612,8 +1802,7 @@ export class World {
                 src instanceof Unit &&
                 e.def.atk > 0 &&
                 e.type !== 'monk' &&
-                (e.order.type === 'idle' ||
-                    (e.type === 'villager' && e.order.type !== 'gather' && e.order.type !== 'build')) &&
+                e.order.type === 'idle' && // busy units (a villager running for cover too) keep to their orders
                 !(e.type === 'ram')
             )
                 this.order(e, this.engage(e, src));
@@ -1657,12 +1846,9 @@ export class World {
             if (src) this.players[src.owner].stats.razed++;
             const s = e.size;
             if (!e.def.walkable)
-                for (let y = e.ty; y < e.ty + s; y++)
-                    for (let x = e.tx; x < e.tx + s; x++)
-                        if (this.map.occ[y * this.n + x] === e.id) {
-                            this.map.occ[y * this.n + x] = 0;
-                            this.map.gate[y * this.n + x] = 0;
-                        }
+                for (let y = e.ty; y < e.ty + e.h; y++)
+                    for (let x = e.tx; x < e.tx + e.w; x++)
+                        if (this.map.occ[y * this.n + x] === e.id) this.map.block(y * this.n + x, 0, 0);
             this.decals.push({
                 x: e.x,
                 y: e.y,
@@ -1774,7 +1960,8 @@ export class World {
         if (!isFarm && rr.type === 'boar' && rr.alive) {
             // A boar has to be brought down first, and it fights back. A hunter alone and hurt
             // runs for the nearest Town Center, whose arrows finish the boar, then comes back for the meat.
-            rr.foe = u;
+            // The boar keeps to the first hunter that hurt it (wound): turning on every hunter in turn, it would
+            // dart between them and none could land a blow.
             if (u.hp < this.uMax(u) * 0.7) {
                 const tc = this.blds
                     .filter((b) => b.owner === u.owner && b.built && b.def.atk && b.type === 'town_center')
@@ -1810,7 +1997,7 @@ export class World {
         }
         if (!isFarm && rr.amount <= 0.01) {
             rr.dead = true;
-            if (!rr.animal) this.map.occ[rr.ty * this.n + rr.tx] = 0;
+            if (!rr.animal) this.map.block(rr.ty * this.n + rr.tx, 0);
         }
     }
 
@@ -1821,7 +2008,11 @@ export class World {
         if (this.afford(p, BLDS.farm.cost)) {
             this.pay(p, BLDS.farm.cost);
             const nf = this.addBuilding('farm', owner, tx, ty);
-            this.order(u, { type: 'build', target: nf });
+            // The whole crew goes on to the new farm; whoever is carrying food brings it back to it.
+            for (const v of this.units)
+                if (v.owner === owner && !v.dead && (v === u || v.order.target === f))
+                    this.order(v, { type: 'build', target: nf });
+                else if (v.owner === owner && v.lastRes === f) v.lastRes = nf;
         } else {
             this.emit({ type: 'farmOut', owner, x: f.x, y: f.y });
             this.done(u);
@@ -1840,30 +2031,80 @@ export class World {
         let best: Resource | null = null,
             bd = r;
         // On land, trees and mines are ranked by how far it is to walk to an open side, not by straight line:
-        // the tree just behind the one cut down may be a long way round the forest.
+        // the tree just behind the one cut down may be a long way round the forest. That is never shorter than
+        // the straight line less a tile, so the nearest in a straight line are tried first, in rings of chunks
+        // going out until none can be nearer, and the walk is only worked out as far as the best one so far.
         const walk = u.naval ? null : this.walkField(x, y, Math.ceil(r / TILE) + 1, u.owner);
-        for (const s of this.res) {
-            if (s.dead || s === exclude || s === avoid || s.res !== res || s.amount <= 0) continue;
-            if (u.owner === 1 && !this.vis[s.ty * this.n + s.tx] && !s.animal) continue;
-            if (!s.info.rate || (s.type === 'boar' && s.alive) || !this.known(u.owner, s.x, s.y)) continue; // no relics or ruins; boar only when told
-            const wet = s.type === 'fish' || s.type === 'deep_fish';
-            if (
-                u.naval
-                    ? !wet || !this.reaches(u, s)
-                    : s.type === 'deep_fish' || !this.reaches(u, s) || (!s.animal && !this.reachable(s))
-            )
-                continue;
-            const d = walk && !s.loose ? walk(s.tx, s.ty) : dist(x, y, s.x, s.y);
-            if (d < bd) {
-                bd = d;
-                best = s;
+        const g = this.resIndex(),
+            k = RES_CHUNK * TILE,
+            ox = Math.floor(x / k),
+            oy = Math.floor(y / k);
+        // Chunks q rings out are at least (q - 1) chunks away; what moves is looked at with the first ring.
+        for (let q = 0; (q - 1) * k - TILE < bd; q++) {
+            const near: [number, number][] = [];
+            const add = (list?: number[]) => {
+                if (list)
+                    for (const i of list) {
+                        const s = this.res[i];
+                        if (s.dead || s === exclude || s === avoid || s.res !== res || s.amount <= 0) continue;
+                        const sd = dist(x, y, s.x, s.y);
+                        if (sd - TILE < bd) near.push([sd, i]);
+                    }
+            };
+            const chunk = (cx: number, cy: number) => add(g.chunks.get(cx + cy * 1024));
+            if (!q) add(g.loose);
+            for (let j = -q; j <= q; j++) {
+                chunk(ox + j, oy - q);
+                if (q) chunk(ox + j, oy + q);
+                if (Math.abs(j) < q) {
+                    chunk(ox - q, oy + j);
+                    chunk(ox + q, oy + j);
+                }
+            }
+            near.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+            for (const [sd, i] of near) {
+                const s = this.res[i];
+                if (sd - TILE >= bd) break;
+                if (u.owner === 1 && !this.vis[s.ty * this.n + s.tx] && !s.animal) continue;
+                if (!s.info.rate || (s.type === 'boar' && s.alive) || !this.known(u.owner, s.x, s.y)) continue; // no relics or ruins; boar only when told
+                const wet = s.type === 'fish' || s.type === 'deep_fish';
+                if (
+                    u.naval
+                        ? !wet || !this.reaches(u, s)
+                        : s.type === 'deep_fish' || !this.reaches(u, s) || (!s.animal && !this.reachable(s))
+                )
+                    continue;
+                const d = walk && !s.loose ? walk(s.tx, s.ty, bd) : sd;
+                if (d < bd) {
+                    bd = d;
+                    best = s;
+                }
             }
         }
         return best;
     }
 
+    private resIndex() {
+        if (!this.resGrid) {
+            this.resGrid = { chunks: new Map(), loose: [] };
+            for (let i = 0; i < this.res.length; i++) this.indexRes(i);
+        }
+        return this.resGrid;
+    }
+    private indexRes(i: number) {
+        const s = this.res[i],
+            g = this.resGrid!;
+        if (s.loose) return g.loose.push(i);
+        const c = Math.floor(s.tx / RES_CHUNK) + Math.floor(s.ty / RES_CHUNK) * 1024,
+            a = g.chunks.get(c);
+        if (a) a.push(i);
+        else g.chunks.set(c, [i]);
+    }
+
     // Walking distances over open ground from (x, y), up to r tiles around it. Returns, for a blocked tile
-    // (a tree, a mine), the distance to the nearest open tile beside it, or Infinity when none is reached.
+    // (a tree, a mine), the distance to the nearest open tile beside it, or Infinity when none is reached below
+    // limit. The field spreads only as far as each question needs: tiles are settled nearest first, so the
+    // first open side settled is the nearest.
     private walkField(x: number, y: number, r: number, owner: number) {
         const m = this.map,
             cx = Math.floor(x / TILE),
@@ -1885,9 +2126,9 @@ export class World {
                 heap.push(i);
             }
         const done = new Uint8Array(size * size);
-        while (heap.size) {
+        const settle = () => {
             const i = heap.pop();
-            if (done[i]) continue;
+            if (done[i]) return;
             done[i] = 1;
             const tx = x0 + (i % size),
                 ty = y0 + Math.floor(i / size);
@@ -1902,17 +2143,17 @@ export class World {
                         heap.push(j);
                     }
                 }
-        }
-        return (tx: number, ty: number) => {
-            let best = Infinity;
-            for (const [ax, ay] of [
-                [tx + 1, ty],
-                [tx - 1, ty],
-                [tx, ty + 1],
-                [tx, ty - 1],
-            ])
-                if (inField(ax, ay)) best = Math.min(best, d[(ay - y0) * size + ax - x0] + TILE / 2);
-            return best;
+        };
+        const side = (tx: number, ty: number) =>
+            inField(tx, ty) && done[(ty - y0) * size + tx - x0] ? d[(ty - y0) * size + tx - x0] : Infinity;
+        return (tx: number, ty: number, limit: number) => {
+            m.who = owner;
+            for (;;) {
+                const best = Math.min(side(tx + 1, ty), side(tx - 1, ty), side(tx, ty + 1), side(tx, ty - 1));
+                if (best < Infinity) return best + TILE / 2;
+                if (!heap.size || d[heap.top] + TILE / 2 >= limit) return Infinity;
+                settle();
+            }
         };
     }
 
@@ -2003,6 +2244,7 @@ export class World {
             this.emit({ type: 'gather', u, res: 'stone' });
         }
         if (!b.built) {
+            if (!b.solid) this.claim(b);
             const k = (dt / b.def.time) * this.gatherBonus[u.owner] * (1 + this.players[u.owner].buildSpeed);
             b.progress = Math.min(1, b.progress + k);
             b.hp = Math.min(max, b.hp + max * k);
@@ -2112,11 +2354,15 @@ export class World {
     }
 
     private separate() {
+        // Units standing at work (gathering, building, fighting) do not push each other: pushed out of reach
+        // they would step back in, and a crowd round one sheep or bush would jostle without end.
+        const working = (u: Unit) => !u.moving && u.order.type !== 'idle' && u.order.type !== 'move';
         for (const u of this.units) {
             if (u.dead || u.garrisoned) continue;
             if (u.order.type === 'gather' && u.order.target instanceof Building) continue;
+            const busy = working(u);
             this.near(u.x, u.y, 24, (v) => {
-                if (v.id <= u.id || v.garrisoned || v.naval !== u.naval) return;
+                if (v.id <= u.id || v.garrisoned || v.naval !== u.naval || (busy && working(v))) return;
                 const dx = v.x - u.x,
                     dy = v.y - u.y,
                     d = Math.hypot(dx, dy) || 0.01;
@@ -2172,7 +2418,8 @@ export class World {
                 const def = UNITS[q.unit];
                 const mult = (def.tag === 'villager' ? 1 : 1 + p.trainSpeed) + (p.trainAt[b.type] ?? 0);
                 if (q.t < def.time) q.t += dt * mult * this.gatherBonus[b.owner];
-                if (q.t >= def.time && this.pop(b.owner) < this.popCap(b.owner)) {
+                if (q.t >= def.time && this.roomFor(b.owner) > 0) {
+                    this.room.set(b.owner, this.roomFor(b.owner) - 1);
                     b.queue.shift();
                     const u = this.spawnNear(b, q.unit);
                     p.stats.trained++;
@@ -2426,9 +2673,9 @@ export class World {
         this.proj = this.proj.filter((p) => p.t < 1e8);
     }
 
-    puff(x: number, y: number, color: string, kind: Particle['kind']) {
+    // r: the renderer's own puffs pass Math.random, so what is on screen never changes the game's dice.
+    puff(x: number, y: number, color: string, kind: Particle['kind'], r: () => number = this.rand) {
         if (this.parts.length > 900) return;
-        const r = this.rand;
         const smoke = kind === 'smoke';
         this.parts.push({
             x,
@@ -2501,9 +2748,10 @@ export class World {
     private checkDefeat() {
         for (const p of this.active()) {
             if (p.defeated) continue;
+            // As in AoE2: walls, farms and foundations not yet started do not keep a player in the game.
             const alive =
                 this.units.some((u) => u.owner === p.id) ||
-                this.blds.some((b) => b.owner === p.id && !b.def.wall && b.type !== 'farm');
+                this.blds.some((b) => b.owner === p.id && b.solid && !b.def.wall && b.type !== 'farm');
             if (alive) continue;
             p.defeated = true;
             for (const b of this.blds) if (b.owner === p.id) this.kill(b);

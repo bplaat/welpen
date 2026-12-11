@@ -130,6 +130,13 @@ export interface QueueItem {
     paid?: Cost; // what was paid, refunded on cancel
 }
 
+// Footprint of a building kind in tiles, [w, h]: square, or a gate's length along its wall line.
+export function foot(kind: BldKind, vert = false): [number, number] {
+    const d = BLDS[kind],
+        l = d.long ?? d.size;
+    return vert ? [d.size, l] : [l, d.size];
+}
+
 export class Building extends Ent {
     readonly kind = 'bld';
     built = false;
@@ -143,19 +150,28 @@ export class Building extends Ent {
     burn = 0;
     wonderTime = 0;
     relics = 0;
+    solid = false; // takes its tiles: a foundation only does once building has started, as in AoE2
     constructor(
         public type: BldKind,
         owner: number,
         public tx: number,
         public ty: number,
+        public vert = false, // a gate across a north-south wall line: long from north to south
     ) {
-        super(owner, (tx + BLDS[type].size / 2) * TILE, (ty + BLDS[type].size / 2) * TILE);
+        super(owner, (tx + foot(type, vert)[0] / 2) * TILE, (ty + foot(type, vert)[1] / 2) * TILE);
     }
     get def() {
         return BLDS[this.type];
     }
     get size() {
         return BLDS[this.type].size;
+    }
+    // Footprint in tiles.
+    get w() {
+        return foot(this.type, this.vert)[0];
+    }
+    get h() {
+        return foot(this.type, this.vert)[1];
     }
 }
 
@@ -275,3 +291,6 @@ export interface Decal {
     owner?: number;
     age?: number;
 }
+
+// Seconds a decal stays, fading out over that time: rubble clears sooner than the fallen.
+export const decalLife = (d: Decal) => (d.kind === 'rubble' ? 20 : 40);

@@ -13,7 +13,8 @@
         "test:save": "tsx test/save.ts",
         "test:combat": "tsx test/combat.ts",
         "test:ai": "tsx test/ai.ts",
-        "balance": "tsx test/balance.ts"
+        "balance": "tsx test/balance.ts",
+        "realmaps": "tsx tools/realmaps.ts"
     },
     "devDependencies": {
         "@types/node": "^26.6.11",

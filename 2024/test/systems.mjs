@@ -9,12 +9,8 @@
 import { launch } from './browser.mjs';
 const kind = process.argv[2],
     out = process.argv[3];
-const { page, log, ff, screen, done } = await launch(kind);
+const { page, log, check, ff, screen, done } = await launch(kind);
 const shot = (name) => page.screenshot({ path: `${out}/${kind}-${name}.png` });
-const check = (ok, what) => {
-    if (!ok) throw new Error('FAILED: ' + what);
-    log('ok:', what);
-};
 await page.waitForTimeout(500);
 await page.evaluate(() => localStorage.clear());
 await page.selectOption('[data-s="0"] [data-f="civ"]', 'vikings');
@@ -221,4 +217,31 @@ await shot('graph');
 await page.click('#graph-tabs [data-g="army"]');
 await page.waitForTimeout(150);
 await shot('graph-army');
+
+// Looking on after the end, the world plays on; quitting goes back to the main menu.
+const t0 = await page.evaluate(() => window.game.w.time);
+await page.click('#watch');
+await page.waitForTimeout(600);
+const t1 = await page.evaluate(() => window.game.w.time);
+check(t1 > t0 && (await page.isHidden('#over')), `the game plays on while you look on (${t0.toFixed(1)} -> ${t1.toFixed(1)}s)`);
+await page.click('#btn-menu');
+await page.click('#quit');
+check(await page.isVisible('#menu'), 'Quit to menu after looking on');
+
+// As in AoE2, a foundation nobody started does not keep you in the game: losing the rest is a defeat, with
+// the achievements, and New game goes back to the main menu.
+await page.click('#start');
+await page.waitForTimeout(500);
+await page.evaluate(() => {
+    const w = window.game.w,
+        tc = w.blds.find((b) => b.owner === 1 && b.type === 'town_center');
+    w.players[1].res.wood = 500;
+    w.place(1, 'house', tc.tx + 6, tc.ty, []);
+    for (const e of [...w.units, ...w.blds]) if (e.owner === 1 && (e.built || !(e.type === 'house'))) w.kill(e);
+});
+await ff(2);
+await page.waitForSelector('#over:not(.hidden)', { timeout: 5000 });
+check((await page.textContent('#over-title')) === 'Defeat', 'defeated with only a foundation left: Defeat and the achievements');
+await page.click('#again');
+check(await page.isVisible('#menu'), 'New game goes back to the main menu');
 await done();

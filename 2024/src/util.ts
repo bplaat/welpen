@@ -67,6 +67,9 @@ export class Heap {
     get size() {
         return this.a.length;
     }
+    get top() {
+        return this.a[0];
+    }
     push(v: number) {
         const a = this.a,
             s = this.score;

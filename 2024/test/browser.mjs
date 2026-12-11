@@ -49,7 +49,11 @@ export async function launch(kind) {
         return d + app + '/Contents/MacOS/' + app.replace('.app', '');
     })();
     const browser = await (kind === 'firefox' ? firefox : chromium).launch({ executablePath: exe });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    // DPR=2 tests as on a sharp (retina) screen.
+    const page = await browser.newPage({
+        viewport: { width: 1440, height: 900 },
+        deviceScaleFactor: +(process.env.DPR ?? 1),
+    });
     const errs = [];
     page.on('pageerror', (e) => errs.push('pageerror: ' + e.message + ' ' + e.stack));
     page.on('console', (m) => {
@@ -58,6 +62,12 @@ export async function launch(kind) {
     const server = await serve(join(process.cwd(), 'target/dist'));
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     const log = (...a) => console.log(`[${kind}]`, ...a);
+    // A failed check is reported and makes the run exit with an error, after the rest of the test has run.
+    let failed = 0;
+    const check = (ok, what) => {
+        if (!ok) failed++;
+        log(ok ? 'ok:' : 'FAILED:', what);
+    };
     // Fast-forward the running game, and convert world to screen coordinates.
     const ff = (secs) =>
         page.evaluate((s) => {
@@ -79,6 +89,7 @@ export async function launch(kind) {
         console.log(errs.length ? errs.join('\n') : `[${kind}] no errors`);
         await browser.close();
         server.close();
+        if (failed || errs.length) process.exitCode = 1;
     };
-    return { browser, page, errs, log, ff, screen, done };
+    return { browser, page, errs, log, check, ff, screen, done };
 }
