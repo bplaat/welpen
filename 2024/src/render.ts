@@ -613,7 +613,22 @@ export class Renderer {
         // Fog of war.
         if (!w.revealAll) {
             c.imageSmoothingEnabled = true;
-            c.drawImage(this.fog, 0, 0, w.n * TILE, w.n * TILE);
+            // Stretch the edge fog over the margin too, so tree crowns past the map border stay hidden.
+            const n = w.n,
+                s = n * TILE;
+            for (const dy of [-1, 0, 1])
+                for (const dx of [-1, 0, 1])
+                    c.drawImage(
+                        this.fog,
+                        dx > 0 ? n - 1 : 0,
+                        dy > 0 ? n - 1 : 0,
+                        dx ? 1 : n,
+                        dy ? 1 : n,
+                        dx < 0 ? -PAD : dx > 0 ? s : 0,
+                        dy < 0 ? -PAD : dy > 0 ? s : 0,
+                        dx ? PAD : s,
+                        dy ? PAD : s,
+                    );
         }
 
         // Health bars for selected / damaged.
