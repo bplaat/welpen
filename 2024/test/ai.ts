@@ -348,6 +348,56 @@ const research = (w: World, owner: number, ...ids: string[]) => {
     );
 }
 
+// Building upgrades follow the owner, including when sharing vision with an ally.
+{
+    const w = empty(24, [1, 1, 1], [1, 1, 2]),
+        c = clear(w, 40, 40),
+        tc = w.addBuilding('town_center', 2, c.tx, c.ty, true);
+    w.revealAll = false;
+    const sees = (distance: number) => {
+        w.updateFog();
+        return w.vis[Math.floor(tc.y / TILE) * w.n + Math.floor(tc.x / TILE) + distance] === 2;
+    };
+    research(w, 1, 'town_watch');
+    check(!sees(11), 'our Town Watch does not upgrade an allied Town Center');
+    research(w, 2, 'town_watch');
+    check(sees(13) && !sees(14), 'allied Town Watch extends shared sight by four tiles');
+    research(w, 2, 'town_patrol');
+    check(sees(17) && !sees(18), 'Town Patrol extends shared sight again');
+    research(w, 2, 'fletching', 'bodkin_arrow', 'chemistry');
+    check(w.arrowAttack(tc) === tc.def.atk! + 3, 'all three arrow upgrades increase building damage');
+
+    const p = w.players[2];
+    p.res.food = 500;
+    p.res.gold = 100;
+    w.train(tc, 'villager', 10);
+    check(
+        w.research(tc, 'loom') === 'Queue is full' && p.res.gold === 100 && tc.queue.length === 10,
+        'research respects the production queue limit without charging gold',
+    );
+}
+
+{
+    const w = empty(25, [1, 1, 1], [1, 1, 2]),
+        c = clear(w, 40, 40),
+        monk = w.spawn('monk', 1, c.x, c.y),
+        ally = w.spawn('villager', 2, c.x + TILE, c.y),
+        enemy = w.spawn('villager', 3, c.x, c.y + TILE);
+    ally.hp = 5;
+    w.command([monk], ally, 1);
+    run(w, 0.5);
+    check(ally.hp > 5, 'monks heal allied units on command');
+    w.give(monk, { type: 'idle' });
+    run(w, 2);
+    check(ally.hp > 8, 'idle monks also heal allies');
+    w.give(enemy, { type: 'move', x: c.x + 200, y: c.y });
+    w.give(enemy, { type: 'move', x: c.x, y: c.y }, true);
+    w.command([monk], enemy, 1);
+    monk.channel = 10;
+    w.update(1 / 30);
+    check(enemy.owner === 1 && !enemy.queue.length, 'conversion clears orders from the former owner');
+}
+
 // 6c. The next tree is the nearest one to walk to, not the nearest in a straight line.
 {
     const w = empty(26),

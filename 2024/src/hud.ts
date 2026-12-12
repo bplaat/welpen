@@ -616,7 +616,7 @@ export class Hud {
                     );
                 if (BLDS[e.type].atk)
                     lines.push(
-                        `<span class="st"><img src="${glyphIcon('arrow', null)}">${BLDS[e.type].atk! + owner.bldAtk} &times; ${w.arrows(e)}</span>`,
+                        `<span class="st"><img src="${glyphIcon('arrow', null)}">${w.arrowAttack(e)} &times; ${w.arrows(e)}</span>`,
                     );
                 if (e.type === 'town_center' || e.type === 'castle')
                     lines.push(`<span class="st">Garrison ${e.garrison.length}/${w.garrisonCap(e)}</span>`);

@@ -169,7 +169,8 @@ export interface SaveInfo {
     name: string;
     date: number;
 }
-const INDEX = 'cc-saves',
+const MAX_SAVES = 8,
+    INDEX = 'cc-saves',
     KEY = (id: string) => 'cc-save-' + id;
 
 export function listSaves(): SaveInfo[] {
@@ -182,29 +183,32 @@ export function listSaves(): SaveInfo[] {
 
 // Throws when storage is unavailable or full; the caller then offers a file download.
 export function storeSave(name: string, data: string) {
-    const id = Date.now().toString(36),
-        list = listSaves();
-    // When storage is full, make room by dropping the oldest saves.
+    const date = Date.now(),
+        list = listSaves(),
+        removed = new Map<string, string>();
+    let id = date.toString(36);
+    while (localStorage.getItem(KEY(id)) !== null) id += '-';
+    // Keep the old index and any evicted data until both writes succeed.
     for (;;) {
         try {
             localStorage.setItem(KEY(id), data);
+            const next = [{ id, name, date }, ...list];
+            localStorage.setItem(INDEX, JSON.stringify(next.slice(0, MAX_SAVES)));
             break;
         } catch (e) {
-            const old = list.pop();
+            localStorage.removeItem(KEY(id));
+            const old = e instanceof DOMException && e.name === 'QuotaExceededError' && list.pop();
             if (!old) {
-                try {
-                    localStorage.setItem(INDEX, '[]');
-                } catch {
-                    /* storage unusable */
-                }
+                for (const [key, value] of removed) localStorage.setItem(key, value);
                 throw e;
-            } // the index must not list removed saves
-            localStorage.removeItem(KEY(old.id));
+            }
+            const key = KEY(old.id),
+                value = localStorage.getItem(key);
+            if (value !== null) removed.set(key, value);
+            localStorage.removeItem(key);
         }
     }
-    list.unshift({ id, name, date: Date.now() });
-    for (const old of list.splice(8)) localStorage.removeItem(KEY(old.id)); // keep the newest 8
-    localStorage.setItem(INDEX, JSON.stringify(list));
+    for (const old of list.slice(MAX_SAVES - 1)) localStorage.removeItem(KEY(old.id));
 }
 
 export function readSave(id: string) {

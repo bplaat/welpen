@@ -167,16 +167,38 @@ check(
     `loaded the save at ${before.t.toFixed(1)}s with ${loaded.n} units`,
 );
 await ff(5);
+// A full index can fail even after the game data fits. Roll back any evictions.
+await page.keyboard.press('p');
+const previous = await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+        if (key === 'cc-saves') throw new DOMException('full', 'QuotaExceededError');
+        write.call(this, key, value);
+    };
+    return JSON.stringify(Object.entries(localStorage).sort());
+});
+await Promise.all([page.waitForEvent('download'), page.click('#save')]);
+check(
+    (await page.evaluate(() => JSON.stringify(Object.entries(localStorage).sort()))) === previous,
+    'a failed index write restores evicted saves and removes the incomplete save',
+);
+
 // Without browser storage, Save hands over a file, and that file loads back.
 await page.evaluate(() => {
     Storage.prototype.setItem = () => {
         throw new DOMException('blocked', 'SecurityError');
     };
 });
-await page.keyboard.press('p');
 const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#save')]);
 const file = await dl.path(),
     name = dl.suggestedFilename();
+check(
+    await page.evaluate(() => {
+        const [save] = JSON.parse(localStorage.getItem('cc-saves'));
+        return !!localStorage.getItem('cc-save-' + save.id);
+    }),
+    'blocked writes leave the previous save available',
+);
 check(name.endsWith('.txt'), 'blocked storage: save downloaded as ' + name);
 const saved = await page.evaluate(() => window.game.w.time);
 await page.evaluate(() => window.game.toMenu());
@@ -223,7 +245,10 @@ const t0 = await page.evaluate(() => window.game.w.time);
 await page.click('#watch');
 await page.waitForTimeout(600);
 const t1 = await page.evaluate(() => window.game.w.time);
-check(t1 > t0 && (await page.isHidden('#over')), `the game plays on while you look on (${t0.toFixed(1)} -> ${t1.toFixed(1)}s)`);
+check(
+    t1 > t0 && (await page.isHidden('#over')),
+    `the game plays on while you look on (${t0.toFixed(1)} -> ${t1.toFixed(1)}s)`,
+);
 await page.click('#btn-menu');
 await page.click('#quit');
 check(await page.isVisible('#menu'), 'Quit to menu after looking on');
@@ -241,7 +266,10 @@ await page.evaluate(() => {
 });
 await ff(2);
 await page.waitForSelector('#over:not(.hidden)', { timeout: 5000 });
-check((await page.textContent('#over-title')) === 'Defeat', 'defeated with only a foundation left: Defeat and the achievements');
+check(
+    (await page.textContent('#over-title')) === 'Defeat',
+    'defeated with only a foundation left: Defeat and the achievements',
+);
 await page.click('#again');
 check(await page.isVisible('#menu'), 'New game goes back to the main menu');
 await done();

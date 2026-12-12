@@ -1619,7 +1619,7 @@ export const TECHS: Record<string, TechDef> = {
     },
     town_patrol: {
         name: 'Town Patrol',
-        desc: 'Town Centers fire +1 arrow and buildings see farther.',
+        desc: 'Buildings +4 line of sight and Town Centers fire +1 arrow.',
         at: 'town_center',
         cost: { food: 300, gold: 100 },
         time: 30,

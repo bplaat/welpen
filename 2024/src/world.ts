@@ -126,6 +126,7 @@ export interface Sample {
 }
 const SAMPLE = 20; // seconds between timeline points
 
+const QUEUE_LIMIT = 10;
 const MELEE_REACH = 20;
 const HILL_STEP = 0.12; // height difference that counts as high ground
 const CELL = 64;
@@ -460,6 +461,16 @@ export class World {
     los(u: Unit) {
         return u.def.los + (this.players[u.owner].mods[u.type]?.los ?? 0);
     }
+    private buildingLos(b: Building) {
+        const techs = this.players[b.owner].techs;
+        const bonus = (techs.has('town_watch') ? 4 : 0) + (techs.has('town_patrol') ? 4 : 0);
+        return (b.built ? b.def.los + bonus : 1) + b.size / 2;
+    }
+    arrowAttack(b: Building) {
+        const p = this.players[b.owner];
+        // Fletching and Bodkin Arrow each add one damage per tile of extra range.
+        return b.def.atk! + p.bldAtk + p.bldRange;
+    }
     stat(u: Unit) {
         const d = u.def,
             m = this.players[u.owner].mods[u.type];
@@ -661,7 +672,7 @@ export class World {
         const req = this.canTrain(b, k);
         if (req) return req;
         for (let i = 0; i < count; i++) {
-            if (b.queue.length >= 10) return 'Queue is full';
+            if (b.queue.length >= QUEUE_LIMIT) return 'Queue is full';
             const cost = unitCost(p, k);
             if (!this.afford(p, cost)) return `Not enough ${this.missing(p, cost).join(' and ')}`;
             this.pay(p, cost);
@@ -685,6 +696,7 @@ export class World {
         const st = this.techState(b.owner, id);
         if (st !== 'ok') return st === 'locked' ? 'Not available yet' : 'Already researched';
         if (!b.built || t.at !== b.type) return 'Cannot research here';
+        if (b.queue.length >= QUEUE_LIMIT) return 'Queue is full';
         if (!this.afford(p, t.cost)) return `Not enough ${this.missing(p, t.cost).join(' and ')}`;
         this.pay(p, t.cost);
         b.queue.push({ tech: id, t: 0 });
@@ -830,7 +842,7 @@ export class World {
                 else go(u, { type: 'move', x: e.x, y: e.y + (e.size * TILE) / 2 + 12 });
             } else if (e instanceof Unit && u.type === 'monk') {
                 if (this.hostile(e.owner, owner) && e.def.tag !== 'animal') go(u, { type: 'convert', target: e });
-                else if (e.owner === owner) go(u, { type: 'heal', target: e });
+                else if (this.ally(owner, e.owner)) go(u, { type: 'heal', target: e });
             } else if (this.hostile(e.owner, owner) && !(e instanceof Resource) && this.canHit(u, e)) {
                 if ((u.type === 'ram' || u.type === 'trebuchet') && !(e instanceof Building))
                     go(u, { type: 'move', x: e.x, y: e.y });
@@ -1090,7 +1102,7 @@ export class World {
         };
         for (const e of [...this.units, ...this.blds] as (Unit | Building)[]) {
             if (!e.owner || e.owner === WILD || (e instanceof Unit && e.garrisoned)) continue;
-            const r = e instanceof Unit ? this.los(e) : e.def.los + e.size / 2;
+            const r = e instanceof Unit ? this.los(e) : this.buildingLos(e);
             for (const p of ais) if (this.ally(p.id, e.owner)) stamp(this.seen[p.id], e.x, e.y, r);
         }
     }
@@ -1589,7 +1601,7 @@ export class World {
             let best: Unit | null = null,
                 bd = u.def.los * TILE;
             this.near(u.x, u.y, bd, (v) => {
-                if (v.owner === u.owner && v !== u && v.hp < this.uMax(v) && v.def.tag !== 'siege') {
+                if (this.ally(u.owner, v.owner) && v !== u && v.hp < this.uMax(v) && v.def.tag !== 'siege') {
                     const d = dist(u.x, u.y, v.x, v.y);
                     if (d < bd) {
                         bd = d;
@@ -2328,7 +2340,7 @@ export class World {
         if (
             !this.live(t) ||
             t.garrisoned ||
-            (heal ? t.owner !== u.owner || t.hp >= this.uMax(t) : !this.hostile(u.owner, t.owner))
+            (heal ? !this.ally(u.owner, t.owner) || t.hp >= this.uMax(t) : !this.hostile(u.owner, t.owner))
         )
             return this.done(u);
         const a = this.approach(u, t, this.stat(u).range * TILE, dt);
@@ -2346,7 +2358,7 @@ export class World {
             const from = t.owner;
             t.owner = u.owner;
             t.hp = Math.min(t.hp, this.uMax(t));
-            this.order(t, { type: 'idle' });
+            this.give(t, { type: 'idle' });
             this.emit({ type: 'convert', owner: from, x: t.x, y: t.y });
             for (let i = 0; i < 12; i++) this.puff(t.x, t.y, '#fff6a8', 'spark');
             this.done(u);
@@ -2461,7 +2473,7 @@ export class World {
                             targets[i % Math.min(targets.length, 3)],
                             i * 0.06,
                             'arrow',
-                            b.def.atk! + p.bldAtk,
+                            this.arrowAttack(b),
                         );
                     this.emit({ type: 'shoot', x: b.x, y: b.y });
                     b.cd = 2;
@@ -2483,7 +2495,7 @@ export class World {
                                 boar,
                                 i * 0.06,
                                 'arrow',
-                                b.def.atk! + p.bldAtk,
+                                this.arrowAttack(b),
                             );
                         b.cd = 2;
                     } else b.cd = 0.4;
@@ -2735,13 +2747,7 @@ export class World {
         };
         for (const u of this.units)
             if (u.owner && this.ally(1, u.owner) && !u.garrisoned) stamp(u.x, u.y, this.los(u) + 0.5);
-        for (const b of this.blds)
-            if (b.owner && this.ally(1, b.owner))
-                stamp(
-                    b.x,
-                    b.y,
-                    (b.built ? b.def.los + (this.players[1].techs.has('town_watch') ? 2 : 0) : 1) + b.size / 2,
-                );
+        for (const b of this.blds) if (b.owner && this.ally(1, b.owner)) stamp(b.x, b.y, this.buildingLos(b));
         if (this.revealAll) v.fill(2);
     }
 
